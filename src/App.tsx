@@ -11,7 +11,8 @@ import * as Location from 'expo-location'
 import * as Crypto from 'expo-crypto'
 import { jwtDecode } from 'jwt-decode'
 import { ICONS } from './assets3d'
-import { api, type Statement } from './services/api'
+import { api, DEMO_MODE, type Statement } from './services/api'
+import { DEMO_PULL, DEMO_STATEMENT, DEMO_TOKEN } from './services/demo'
 import { clearToken, getDeviceId, getSavedToken, saveToken } from './services/device'
 import { flushEventQueue, flushGpsQueue } from './services/sync'
 import { initializeDatabase, savePull, getAccounts, getActivePackage, getCachedStatement,
@@ -61,8 +62,10 @@ function MotoristaApp() {
   }, [])
 
   const onLogin = async (cpf: string, password: string) => {
-    const result = await api.login(cpf, password, deviceId)
-    await saveToken(result.token)
+    const result = DEMO_MODE
+      ? { token: DEMO_TOKEN, nome: 'Motorista de demonstração' }
+      : await api.login(cpf, password, deviceId)
+    if (!DEMO_MODE) await saveToken(result.token)
     setToken(result.token)
     return result.nome
   }
@@ -97,7 +100,7 @@ function LoginScreen({ onLogin }: { onLogin: (cpf: string, password: string) => 
       <KeyboardAvoidingView style={styles.loginWrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.brandMark}><Ionicons name="navigate" size={29} color="#eaf7e8" /></View>
         <Text style={styles.brandTitle}>Comprover</Text>
-        <Text style={styles.brandSubtitle}>Motorista · acesso operacional</Text>
+        <Text style={styles.brandSubtitle}>{DEMO_MODE ? 'Motorista · modo demonstração' : 'Motorista · acesso operacional'}</Text>
         <Card style={styles.loginCard}>
           <Text style={styles.sectionTitle}>Entrar</Text>
           <Text style={styles.fieldLabel}>CPF</Text>
@@ -121,7 +124,11 @@ function LoginScreen({ onLogin }: { onLogin: (cpf: string, password: string) => 
           />
           {!!error && <Text style={styles.errorText}>{error}</Text>}
           <ActionButton label="Entrar" icon="log-in-outline" busy={busy} onPress={() => void submit()} />
-          <Text style={styles.smallNote}>Depois do login, baixe os dados do turno. O pacote offline vale por até 48 horas.</Text>
+          <Text style={styles.smallNote}>
+            {DEMO_MODE
+              ? 'Modo de teste sem API: informe qualquer CPF e senha para entrar.'
+              : 'Depois do login, baixe os dados do turno. O pacote offline vale por até 48 horas.'}
+          </Text>
         </Card>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -161,6 +168,16 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
     setBusy(true)
     setNotice('Baixando o turno…')
     try {
+      if (DEMO_MODE) {
+        const active = await getActivePackage(db)
+        if (!active || new Date(active.expires_at) <= new Date()) {
+          const deviceId = await getDeviceId()
+          await savePull(db, DEMO_PULL, DEMO_TOKEN, deviceId)
+        }
+        await reload()
+        setNotice('Modo sem API · dados locais prontos para teste.')
+        return
+      }
       const deviceId = await getDeviceId()
       const pull = await api.pull(token)
       await savePull(db, pull, token, deviceId)
@@ -181,6 +198,12 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
 
   const syncNow = async () => {
     setBusy(true)
+    if (DEMO_MODE) {
+      await reload()
+      setNotice('Modo demonstração: a sincronização com o servidor está desativada.')
+      setBusy(false)
+      return
+    }
     setNotice('Sincronizando eventos e GPS…')
     try {
       const events = await flushEventQueue(db, token)
@@ -207,6 +230,12 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
     const id = Crypto.randomUUID()
     try {
       await enqueueEvent(db, { id, type, occurredAt: new Date().toISOString(), payload })
+      if (DEMO_MODE) {
+        await applyLocalEvent(db, type, payload)
+        setNotice(`${confirmation} salvo localmente · modo demonstração (não enviado).`)
+        await reload()
+        return
+      }
       await flushEventQueue(db, token)
       const state = await getEventState(db, id)
       if (state?.status === 'aceito' || state?.status === 'repetido') {
@@ -238,6 +267,10 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
         speed: position.coords.speed,
         recordedAt: new Date(position.timestamp).toISOString(),
       })
+      if (DEMO_MODE) {
+        setNotice('Localização salva no aparelho · modo demonstração (não enviada).')
+        return
+      }
       setNotice('Localização salva no aparelho. Tentando enviar…')
       const result = await flushGpsQueue(db, token)
       setNotice(result.pending ? result.error ?? 'GPS salvo e aguardando conexão.' : 'Localização confirmada pelo servidor.')
@@ -250,6 +283,12 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
     setTab('extrato')
     setBusy(true)
     try {
+      if (DEMO_MODE) {
+        await saveStatement(db, DEMO_STATEMENT)
+        setStatement(DEMO_STATEMENT)
+        setNotice('Extrato de demonstração carregado sem API.')
+        return
+      }
       const result = await api.statement(token)
       await saveStatement(db, result)
       setStatement(result)
@@ -269,7 +308,7 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
       <View style={styles.header}>
         <View style={styles.headerBrand}>
           <View style={styles.logoSmall}><Ionicons name="navigate" size={20} color="#eff8ec" /></View>
-          <View><Text style={styles.headerTitle}>Comprover</Text><Text style={styles.headerCaption}>Motorista</Text></View>
+          <View><Text style={styles.headerTitle}>Comprover</Text><Text style={styles.headerCaption}>{DEMO_MODE ? 'Demonstração · sem API' : 'Motorista'}</Text></View>
         </View>
         <Pressable accessibilityRole="button" onPress={() => Alert.alert('Sessão', 'Deseja sair do aplicativo?', [
           { text: 'Cancelar', style: 'cancel' }, { text: 'Sair', style: 'destructive', onPress: () => { void onLogout() } },
@@ -365,7 +404,7 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
           </Card>
 
           <View style={styles.syncPanel}>
-            <View style={styles.flex}><Text style={styles.syncTitle}>{pending} evento(s) aguardando envio</Text><Text style={styles.syncCaption}>{updatedAt ? `Pacote salvo ${formatDate(updatedAt)}` : 'Baixe o turno para iniciar'}</Text></View>
+            <View style={styles.flex}><Text style={styles.syncTitle}>{DEMO_MODE ? `${pending} registro(s) salvo(s) localmente` : `${pending} evento(s) aguardando envio`}</Text><Text style={styles.syncCaption}>{DEMO_MODE ? 'Modo demonstração · sem sincronização' : updatedAt ? `Pacote salvo ${formatDate(updatedAt)}` : 'Baixe o turno para iniciar'}</Text></View>
             <Pressable accessibilityRole="button" onPress={() => void syncNow()} disabled={busy} style={styles.syncIcon}>
               {busy ? <ActivityIndicator color={COLORS.brandDark} /> : <Ionicons name="sync-outline" size={22} color={COLORS.brandDark} />}
             </Pressable>
@@ -374,18 +413,18 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
           <View style={{ height: 30 }} />
         </ScrollView>
       ) : (
-        <StatementScreen statement={statement} busy={busy} notice={notice} onReload={() => void showStatement()} />
+        <StatementScreen statement={statement} busy={busy} notice={notice} demo={DEMO_MODE} onReload={() => void showStatement()} />
       )}
     </SafeAreaView>
   )
 }
 
-function StatementScreen({ statement, busy, notice, onReload }: { statement: Statement | null; busy: boolean; notice: string; onReload: () => void }) {
+function StatementScreen({ statement, busy, notice, demo, onReload }: { statement: Statement | null; busy: boolean; notice: string; demo: boolean; onReload: () => void }) {
   return (
     <ScrollView contentContainerStyle={styles.content}>
       <SectionHeading title="Extrato" icon="bar-chart-outline" />
       <Card style={styles.listCard}>
-        <View style={styles.cardTitleRow}><View style={styles.smallIcon}><Ionicons name="time-outline" size={18} color={COLORS.brandDark} /></View><View style={styles.flex}><Text style={styles.cardTitle}>Coletados nas últimas 16 horas</Text><Text style={styles.cardMeta}>Valores retornados pelo servidor</Text></View></View>
+        <View style={styles.cardTitleRow}><View style={styles.smallIcon}><Ionicons name="time-outline" size={18} color={COLORS.brandDark} /></View><View style={styles.flex}><Text style={styles.cardTitle}>Coletados nas últimas 16 horas</Text><Text style={styles.cardMeta}>{demo ? 'Dados locais de demonstração' : 'Valores retornados pelo servidor'}</Text></View></View>
         <View style={styles.boxGrid}>
           {Object.entries(statement?.coletados_16h ?? {}).map(([name, value]) => <Metric key={name} label={name} value={value} />)}
         </View>

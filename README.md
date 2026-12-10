@@ -4,11 +4,12 @@ App Android/iOS React Native com Expo. A proposta visual mobile do protótipo fo
 
 ## Executar
 
-1. Copie `.env.example` para `.env` e configure `EXPO_PUBLIC_API_URL`.
-   - Emulador Android: `http://10.0.2.2:5199`.
-   - Aparelho físico: IP da máquina na rede ou URL HTTPS publicada.
-2. Execute `npm install` e `npm start`.
-3. Gere um development build/APK via EAS para validar SQLCipher. O Expo Go não aplica o plugin de criptografia definido no app.
+1. Para testar sem backend, deixe `EXPO_PUBLIC_API_URL` sem configuração. No Expo em desenvolvimento, o app entra automaticamente no modo de demonstração.
+2. Na pasta `Motorista-APK-Front`, execute `npm install` e `npm run start:lan` (computador e celular devem estar na mesma rede Wi-Fi).
+3. Escaneie o QR code exibido no terminal usando o Expo Go. Não abra nem clique no endereço `exp://` no VS Code; ele não é uma página web. Se precisar conectar por outra rede, use `npm start -- --tunnel` após entrar na sua conta Expo.
+4. Gere um development build/APK via EAS para validar SQLCipher. O Expo Go não aplica o plugin de criptografia definido no app e não deve ser usado para validar o armazenamento protegido.
+
+Para conectar ao backend, configure `EXPO_PUBLIC_API_URL` no ambiente antes de iniciar o Expo. Use `http://10.0.2.2:5199` no emulador Android ou o IP da máquina/URL HTTPS no aparelho físico. O modo de demonstração é restrito a builds de desenvolvimento sem essa URL; qualquer CPF e senha não vazios entram com dados fictícios, e as ações ficam somente no SQLite do aparelho.
 
 ## Integração implementada
 

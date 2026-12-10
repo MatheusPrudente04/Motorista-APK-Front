@@ -26,7 +26,8 @@ export type Statement = {
 }
 export type GpsResponse = { recebidos: number; repetido: boolean }
 
-const baseUrl = (process.env.EXPO_PUBLIC_API_URL ?? '').replace(/\/$/, '')
+const baseUrl = (process.env.EXPO_PUBLIC_API_URL ?? '').trim().replace(/\/$/, '')
+export const DEMO_MODE = __DEV__ && !baseUrl
 
 export class ApiError extends Error {
   constructor(message: string, readonly status?: number, readonly code?: string) {

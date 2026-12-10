@@ -13,6 +13,7 @@ const config: ExpoConfig = {
   },
   ios: { bundleIdentifier: 'br.com.comprover.motorista', supportsTablet: false },
   plugins: [
+    'expo-font',
     ['expo-sqlite', { useSQLCipher: true }],
     ['expo-location', { locationWhenInUsePermission: 'A localização é usada para registrar os pontos da rota.' }],
   ],
