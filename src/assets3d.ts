@@ -1,12 +1,14 @@
-import hero from './assets/hero.jpg'
-import checklist from './assets/checklist.jpg'
-import canhoto from './assets/canhoto.jpg'
-import pin from './assets/pin.jpg'
-import boxes from './assets/boxes.jpg'
-import chart from './assets/chart.jpg'
-import truck from './assets/truck.jpg'
-import cash from './assets/cash.jpg'
-import chat from './assets/chat.jpg'
-import coconut from './assets/coconut.jpg'
+import type { ImageSourcePropType } from 'react-native'
 
-export const ICONS: Record<string, string> = { hero, checklist, canhoto, pin, boxes, chart, truck, cash, chat, coconut }
+export const ICONS: Record<string, ImageSourcePropType> = {
+  hero: require('./assets/hero.jpg'),
+  checklist: require('./assets/checklist.jpg'),
+  canhoto: require('./assets/canhoto.jpg'),
+  pin: require('./assets/pin.jpg'),
+  boxes: require('./assets/boxes.jpg'),
+  chart: require('./assets/chart.jpg'),
+  truck: require('./assets/truck.jpg'),
+  cash: require('./assets/cash.jpg'),
+  chat: require('./assets/chat.jpg'),
+  coconut: require('./assets/coconut.jpg'),
+}
