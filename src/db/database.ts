@@ -155,6 +155,30 @@ export async function saveStatement(db: SQLiteDatabase, statement: Statement) {
   )
 }
 
+export async function createLocalReturn(db: SQLiteDatabase, boxes: Record<string, number>) {
+  const source = await db.getFirstAsync<{ cliente_id: string | null; rota_id: string | null; motorista_id: string | null }>(
+    'SELECT cliente_id, rota_id, motorista_id FROM conta_corrente ORDER BY bubble_criado_em LIMIT 1',
+  )
+  const id = `demo-retorno-${crypto.randomUUID()}`
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      `INSERT INTO conta_corrente
+        (bubble_id, cliente_id, rota_id, motorista_id, codigo_de_operacao,
+         confirmacao_do_motorista, confirmacao_de_retorno, bubble_criado_em)
+       VALUES (?, ?, ?, ?, 'E', 1, 0, ?)`,
+      id, source?.cliente_id ?? null, source?.rota_id ?? null, source?.motorista_id ?? null, new Date().toISOString(),
+    )
+    for (const [type, quantity] of Object.entries(boxes)) {
+      if (quantity <= 0) continue
+      await db.runAsync(
+        'INSERT INTO conta_corrente_caixa (conta_corrente_id, tipo_caixa_codigo, quantidade) VALUES (?, ?, ?)',
+        id, type, quantity,
+      )
+    }
+  })
+  return id
+}
+
 export async function getCachedStatement(db: SQLiteDatabase) {
   const row = await db.getFirstAsync<{ valor_json: string }>(`SELECT valor_json FROM cache_consulta WHERE chave = 'extrato'`)
   return row ? JSON.parse(row.valor_json) as Statement : null

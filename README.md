@@ -11,6 +11,8 @@ App Android/iOS React Native com Expo. A proposta visual mobile do protótipo fo
 
 Para conectar ao backend, configure `EXPO_PUBLIC_API_URL` no ambiente antes de iniciar o Expo. Use `http://10.0.2.2:5199` no emulador Android ou o IP da máquina/URL HTTPS no aparelho físico. O modo de demonstração é restrito a builds de desenvolvimento sem essa URL; qualquer CPF e senha não vazios entram com dados fictícios, e as ações ficam somente no SQLite do aparelho.
 
+As ilustrações 3D locais (caixas, caminhão, localização e prancheta) usam animações nativas do React Native e controles de toque. No modo de demonstração, o lançamento de retorno, check-in/saída e demais registros são locais; ações cujo endpoint ainda não existe apenas informam essa limitação, sem simular envio ao servidor.
+
 ## Integração implementada
 
 - Login `POST /v1/auth/login`; token e ID do aparelho ficam no SecureStore.
