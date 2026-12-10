@@ -1,350 +1,318 @@
-import { useState } from "react";
+import { useRef, useState } from 'react'
 import {
-  ClipboardCheck, Boxes, ScanLine, Camera, RefreshCw, Zap, Plus, MapPin,
-  PackageSearch, Recycle, Truck, CheckCircle2, Pencil, BellRing, Image as ImageIcon,
-} from "lucide-react";
-import { Modal, Field, BtnPrimary, BtnOutline, Banner } from "./ui";
+  AlertTriangle, Camera, Check, CircleCheck, MapPin, Pencil, Plus, RefreshCw, ScanLine, Zap, Recycle, Package, Truck, FilePlus2, X,
+} from 'lucide-react'
+import { Btn, Field, Icon3D, Modal, cx } from './ui'
 
-export type PushToast = (msg: string, kind?: "ok" | "warn" | "info", onTap?: () => void) => void;
-const hora = () => new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+const G = 'text-brand-dark'
 
-/* ---------------- viewfinder (câmera) ---------------- */
-function Viewfinder({ hint, scanning, onTap }: { hint: string; scanning: boolean; onTap: () => void }) {
+/* ---------- Check-in / Check-out ---------- */
+export function CheckPopup({ onClose, onDone }: { onClose: () => void; onDone: (k: 'Check-in' | 'Check-out', code: string) => void }) {
+  const [code, setCode] = useState('')
+  const [err, setErr] = useState(false)
+  const go = (k: 'Check-in' | 'Check-out') => {
+    if (!code.trim()) return setErr(true)
+    onDone(k, code)
+  }
   return (
-    <button
-      onClick={onTap}
-      className="press relative w-full h-[168px] rounded-2xl overflow-hidden bg-[radial-gradient(120%_120%_at_30%_20%,#14532d_0%,#0a3a1f_55%,#052713_100%)] flex items-center justify-center"
-    >
-      <span className="corner-pulse absolute left-5 top-5 w-7 h-7 border-l-[3px] border-t-[3px] border-leaf rounded-tl-lg" />
-      <span className="corner-pulse absolute right-5 top-5 w-7 h-7 border-r-[3px] border-t-[3px] border-leaf rounded-tr-lg" />
-      <span className="corner-pulse absolute left-5 bottom-5 w-7 h-7 border-l-[3px] border-b-[3px] border-leaf rounded-bl-lg" />
-      <span className="corner-pulse absolute right-5 bottom-5 w-7 h-7 border-r-[3px] border-b-[3px] border-leaf rounded-br-lg" />
-      {scanning && <span className="scanline absolute left-6 right-6 h-[2px] bg-leaf shadow-[0_0_14px_2px_rgba(35,193,86,0.8)] rounded-full" />}
-      <span className="flex flex-col items-center gap-2 text-leaf/90">
-        <ScanLine size={26} className={scanning ? "animate-pulse" : ""} />
-        <span className="text-[11.5px] font-semibold text-leaf/80">{scanning ? "Escaneando…" : hint}</span>
-      </span>
-    </button>
-  );
+    <Modal open onClose={onClose} title="Check-in / Check-out" icon={<MapPin size={18} className={cx(G, 'mt-1')} />}>
+      <div className={err ? 'anim-shake' : ''} key={String(err)}>
+        <Field label="Cliente" value={code} onChange={(v) => { setCode(v); setErr(false) }} placeholder="Código do cliente" invalid={err} />
+      </div>
+      {err && <p className="text-[12px] text-red-600 mt-1.5">Informe o código do cliente.</p>}
+      <div className="grid grid-cols-2 gap-2.5 mt-4">
+        <Btn onClick={() => go('Check-in')}><MapPin size={15} />Check-in</Btn>
+        <Btn variant="outline" onClick={() => go('Check-out')}><MapPin size={15} />Check-out</Btn>
+      </div>
+    </Modal>
+  )
 }
 
-/* ============ 1 · LEITOR MOTORISTA — Leitor de nota / canhoto ============ */
-export function LeitorPopup({ open, onClose, toast }: { open: boolean; onClose: () => void; toast: PushToast }) {
-  const [scanning, setScanning] = useState(false);
-  const [result, setResult] = useState("");
-  const [flash, setFlash] = useState(false);
-  const [photo, setPhoto] = useState(false);
-  const [codigo, setCodigo] = useState("");
-  const [recentes, setRecentes] = useState([
-    "Cliente exemplo — Nota 12345",
-    "Cliente exemplo 2 — Nota 12346",
-  ]);
-
-  const scan = () => {
-    if (scanning) return;
-    setScanning(true);
-    setTimeout(() => {
-      setResult("NT-482913");
-      setScanning(false);
-      toast("QR code da nota lido com sucesso", "ok");
-    }, 1500);
-  };
-
-  const registrar = () => {
-    if (!result || !photo) {
-      toast("Escaneie o QR code e fotografe o canhoto assinado", "warn");
-      return;
-    }
-    setRecentes((r) => [`Cliente ${codigo || "exemplo"} — Nota ${result}`, ...r].slice(0, 4));
-    toast("Comprovante de entrega registrado", "ok");
-    setResult(""); setPhoto(false); setCodigo("");
-    onClose();
-  };
-
+/* ---------- Aviso de caixa ---------- */
+export function AvisoCaixa({ onClose, name, address }: { onClose: () => void; name: string; address: string }) {
   return (
-    <Modal open={open} onClose={onClose} title="Leitor de nota / canhoto" icon={<ClipboardCheck size={20} className="text-fern" />}>
-      <p className="text-[12px] font-bold text-pine mb-1.5">Escolha a Câmera</p>
-      <Viewfinder hint="Aponte para o QR code" scanning={scanning} onTap={scan} />
-      <div className="flex items-center gap-2 mt-2.5">
-        <div className="flex-1 rounded-xl bg-chip/70 border border-chip-line/60 px-3.5 py-2.5 flex items-center gap-2 text-[13px] font-semibold text-pine">
-          <Camera size={15} className="text-fern" /> Câmera traseira
+    <Modal open onClose={onClose} title="Solicitação de Recolhimento de Caixas" icon={<Package size={18} className={cx(G, 'mt-1')} />}>
+      <p className="text-[12px] text-[#4a5b49] mb-4">{name} — {address}</p>
+      <Btn className="w-full" onClick={onClose}><Check size={16} />Entendi</Btn>
+    </Modal>
+  )
+}
+
+/* ---------- Aviso de recolhimento ---------- */
+export function AvisoRecolhimento({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal open onClose={onClose} title="Solicitação de Recolhimento" icon={<Recycle size={18} className={cx(G, 'mt-1')} />}>
+      <p className="text-[12px] text-[#4a5b49] mb-4">Fornecedor exemplo — Av. Exemplo, 456</p>
+      <Btn className="w-full" onClick={onClose}><Check size={16} />Entendi</Btn>
+    </Modal>
+  )
+}
+
+/* ---------- Confirmação de descarregamento ---------- */
+export function Descarregamento({ onClose, onConfirm, init }: { onClose: () => void; onConfirm: () => void; init: Record<string, number> }) {
+  const [v, setV] = useState({
+    cliente: 'Cliente exemplo',
+    caixotao: String(init['Caixotão'] ?? ''),
+    outros: String(init['Outro'] ?? ''),
+    bandeja: String(init['Bandeja'] ?? ''),
+    caixapq: String(init['Caixa pq'] ?? ''),
+  })
+  const s = (k: keyof typeof v) => (x: string) => setV({ ...v, [k]: x })
+  return (
+    <Modal open onClose={onClose} title="Confirmação de Descarregamento" icon={<Truck size={18} className={cx(G, 'mt-1')} />}>
+      <div className="space-y-3">
+        <Field label="Cliente" value={v.cliente} onChange={s('cliente')} placeholder="Cliente" />
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Caixotão:" numeric value={v.caixotao} onChange={s('caixotao')} placeholder="Quantidade" />
+          <Field label="Outros:" numeric value={v.outros} onChange={s('outros')} placeholder="Quantidade" />
+          <Field label="Bandeja:" numeric value={v.bandeja} onChange={s('bandeja')} placeholder="Quantidade" />
+          <Field label="Caixa pq:" numeric value={v.caixapq} onChange={s('caixapq')} placeholder="Quantidade" />
         </div>
-        <button onClick={() => toast("Câmera alternada", "info")} className="press p-2.5 rounded-xl bg-chip/70 border border-chip-line/60 text-pine" aria-label="alternar câmera">
-          <RefreshCw size={16} />
-        </button>
-        <button onClick={() => setFlash((f) => !f)} className={`press p-2.5 rounded-xl border ${flash ? "bg-leaf text-white border-leaf" : "bg-chip/70 border-chip-line/60 text-pine"}`} aria-label="flash">
-          <Zap size={16} />
-        </button>
       </div>
+      <Btn className="w-full mt-4" onClick={onConfirm}><Pencil size={15} />Alterar</Btn>
+    </Modal>
+  )
+}
 
-      <p className="text-[12px] font-bold text-pine mt-4 mb-1.5">Resultado do scanner</p>
-      <input
-        value={result}
-        placeholder="Leia o QR code da nota"
-        onChange={(e) => setResult(e.target.value)}
-        className="w-full rounded-xl bg-chip/60 border border-chip-line/60 px-3.5 py-3 text-[14px] font-medium text-pine placeholder:text-mist/55 outline-none focus:border-leaf focus:ring-4 focus:ring-leaf/15"
-      />
+/* ---------- Alerta (divergência / genérico) ---------- */
+export function AlertPopup({
+  onClose, onConfirm, title, text, confirmLabel = 'Realizar lançamento',
+}: { onClose: () => void; onConfirm: () => void; title: string; text: string; confirmLabel?: string }) {
+  return (
+    <Modal open onClose={onClose} title={title} icon={<AlertTriangle size={18} className={cx(G, 'mt-1')} />}>
+      <p className="text-[13px] text-[#2c3a2b] leading-5 mb-4">{text}</p>
+      <div className="grid grid-cols-[1fr_1.3fr] gap-2.5">
+        <Btn variant="outline" onClick={onClose}>Cancelar</Btn>
+        <Btn onClick={onConfirm} className="!px-3 text-[13px]">{confirmLabel}</Btn>
+      </div>
+    </Modal>
+  )
+}
 
-      <p className="text-[12px] font-bold text-pine mt-4 mb-1.5">Registro de comprovante de entrega</p>
-      <button
-        onClick={() => { setPhoto((p) => !p); toast(photo ? "Foto removida" : "Foto do canhoto capturada", "ok"); }}
-        className={`press w-full rounded-xl border-2 border-dashed px-4 py-4 flex items-center gap-3 ${photo ? "border-leaf bg-leaf/10" : "border-chip-line bg-chip/40"}`}
-      >
-        <span className={`p-2 rounded-lg ${photo ? "bg-leaf text-white" : "bg-chip text-fern"}`}>
-          {photo ? <CheckCircle2 size={18} /> : <ImageIcon size={18} />}
-        </span>
-        <span className="text-[13px] font-bold text-pine">{photo ? "Canhoto assinado capturado ✓" : "Tire uma foto do canhoto assinado"}</span>
-      </button>
-      <p className="text-[11px] font-semibold text-amber mt-2 leading-snug">
-        Não esqueça que precisamos da foto da assinatura do recebedor
-      </p>
-
-      <BtnPrimary className="mt-4" onClick={registrar} icon={<ClipboardCheck size={17} />}>Registrar</BtnPrimary>
-
-      <div className="mt-4 rounded-xl border border-chip-line/70 bg-chip/30 p-3.5">
-        <p className="text-[11.5px] font-bold text-fern mb-1.5">Registrado por você nas últimas 6 horas</p>
-        {recentes.map((r) => (
-          <p key={r} className="text-[12.5px] font-semibold text-pine/85 leading-relaxed">{r}</p>
+/* ---------- Avisos gerais ---------- */
+export function Avisos({ onClose }: { onClose: () => void }) {
+  const items = [
+    { t: 'Manutenção programada', d: 'Sistema indisponível no sábado das 22h às 23h.', novo: true },
+    { t: 'Novo procedimento de carga', d: 'Confira o checklist antes de sair para a rota.', novo: false },
+  ]
+  return (
+    <Modal open onClose={onClose} title="Avisos Gerais" icon={<Icon3D name="chat" className="w-10 h-10 -mt-1" />}>
+      <div className="space-y-3">
+        {items.map((a, i) => (
+          <div key={a.t} className="rounded-2xl border border-line p-3 anim-pop" style={{ animationDelay: `${80 + i * 90}ms` }}>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[14px] font-bold text-ink">{a.t}</p>
+              {a.novo && <span className="bg-brand text-[#0c2a14] text-[10px] font-bold rounded-full px-2 py-0.5">Novo!</span>}
+            </div>
+            <p className="text-[11px] text-[#6c7f6a] mt-1">{a.d}</p>
+            <div className="grid grid-cols-2 gap-2 mt-2.5">
+              {[['Data início', '02/12/2026'], ['Data fim', '09/12/2026']].map(([l, v]) => (
+                <div key={l} className="bg-chip rounded-xl px-2.5 py-1.5">
+                  <p className={cx('text-[10px] font-semibold', G)}>{l}</p>
+                  <p className="text-[12px] font-bold text-ink">{v}</p>
+                </div>
+              ))}
+            </div>
+          </div>
         ))}
+      </div>
+      <Btn className="w-full mt-4" onClick={onClose}><Check size={16} />OK</Btn>
+    </Modal>
+  )
+}
+
+/* ---------- Scanner (compartilhado) ---------- */
+function Scanner({ text, onScan, className }: { text: string; onScan: () => void; className?: string }) {
+  return (
+    <button onClick={onScan} className={cx('press relative w-full rounded-2xl bg-[#0d2a14] overflow-hidden flex flex-col items-center justify-center gap-2', className)}>
+      <span className="absolute left-4 right-4 h-[2px] bg-brand/80 shadow-[0_0_12px_2px_rgba(48,209,88,.7)] scanline" />
+      <ScanLine size={40} className="text-brand" strokeWidth={1.8} />
+      <span className="text-[11px] text-white/80">{text}</span>
+    </button>
+  )
+}
+
+/* ---------- Leitor de nota / canhoto ---------- */
+export function Leitor({ onClose, onDone }: { onClose: () => void; onDone: (cliente: string, nota: string) => void }) {
+  const [res, setRes] = useState('')
+  const [cod, setCod] = useState('')
+  const [photo, setPhoto] = useState<string | null>(null)
+  const [cam, setCam] = useState('Câmera traseira')
+  const [flash, setFlash] = useState(false)
+  const [err, setErr] = useState('')
+  const [recent, setRecent] = useState([
+    { c: 'Cliente exemplo', n: '12345' },
+    { c: 'Cliente exemplo 2', n: '12346' },
+  ])
+  const file = useRef<HTMLInputElement>(null)
+
+  const scan = () => setRes('NF-' + (10000 + Math.floor(Math.random() * 89999)))
+  const submit = () => {
+    if (!res) return setErr('Leia o QR code da nota antes de registrar.')
+    if (!photo) return setErr('Tire a foto do canhoto assinado.')
+    const nota = res.replace('NF-', '')
+    setRecent([{ c: cod ? `Cliente ${cod}` : 'Cliente exemplo', n: nota }, ...recent].slice(0, 4))
+    onDone(cod || 'Cliente exemplo', nota)
+    setRes(''); setPhoto(null); setErr('')
+  }
+  return (
+    <Modal open onClose={onClose} title="Leitor de nota / canhoto" icon={<Icon3D name="canhoto" className="w-9 h-9 -mt-1" />}>
+      <p className="text-[13px] font-bold text-ink mb-2">Escolha a Câmera</p>
+      <Scanner className="h-[150px]" text="Aponte para o QR code" onScan={scan} />
+      <div className="flex items-center gap-2 mt-2.5">
+        <button
+          onClick={() => setCam(cam === 'Câmera traseira' ? 'Câmera frontal' : 'Câmera traseira')}
+          className="press flex-1 h-10 rounded-xl bg-chip text-[12px] font-semibold text-ink flex items-center gap-2 px-3"
+        >
+          <Camera size={14} className={G} /> {cam}
+        </button>
+        <button onClick={() => setCam(cam === 'Câmera traseira' ? 'Câmera frontal' : 'Câmera traseira')} className="press w-10 h-10 rounded-full border border-line flex items-center justify-center text-brand-dark"><RefreshCw size={15} /></button>
+        <button onClick={() => setFlash(!flash)} className={cx('press w-10 h-10 rounded-full border flex items-center justify-center', flash ? 'bg-brand border-brand text-[#0c2a14]' : 'border-line text-brand-dark')}><Zap size={15} /></button>
       </div>
 
       <div className="mt-3">
-        <Field label="Código Cliente" placeholder="Código Cliente" value={codigo} onChange={setCodigo} />
-      </div>
-    </Modal>
-  );
-}
-
-/* ============ 2 · Registro de saídas de Caixas ============ */
-export function SaidasPopup({ open, onClose, toast }: { open: boolean; onClose: () => void; toast: PushToast }) {
-  const [q, setQ] = useState<Record<string, string>>({ caixotao: "", outros: "", bandeja: "", maloqueira: "", legumes: "", agua: "" });
-  const [rota, setRota] = useState("");
-  const [status, setStatus] = useState<null | "ok" | "err">(null);
-  const set = (k: string) => (v: string) => setQ((s) => ({ ...s, [k]: v }));
-  const sum = Object.values(q).reduce((a, b) => a + (parseInt(b) || 0), 0);
-
-  const liberar = () => {
-    if (sum === 0) { setStatus("err"); return; }
-    setStatus("ok");
-    toast("Rotina de saída cadastrada com sucesso", "ok");
-  };
-
-  return (
-    <Modal open={open} onClose={onClose} title="Registro de saídas de Caixas" icon={<Boxes size={20} className="text-fern" />}>
-      {status === "ok" && <div className="mb-3"><Banner kind="ok">Rotina cadastrada com sucesso!</Banner></div>}
-      <div className="space-y-3">
-        <Field label="Rota" placeholder="Rota" value={rota} onChange={setRota} />
-        <Field label="Motorista" placeholder="Motorista" value="José Wanderson" onChange={() => {}} />
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Data de saída" placeholder="02/12/2026" value="02/12/2026" onChange={() => {}} />
-          <Field label="Código do cliente" placeholder="código" value="" onChange={() => {}} />
-        </div>
-        <Field label="Cliente / Produtor" placeholder="Cliente / Produtor" value="" onChange={() => {}} />
+        <Field label="Resultado do scanner" value={res} onChange={setRes} placeholder="Leia o QR code da nota" />
       </div>
 
-      <p className="font-display font-bold text-[14px] text-pine mt-4 mb-2">Quantidades</p>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Caixotão" placeholder="Quantidade" numeric value={q.caixotao} onChange={set("caixotao")} />
-        <Field label="Outros" placeholder="Quantidade" numeric value={q.outros} onChange={set("outros")} />
-        <Field label="Bandeja" placeholder="Quantidade" numeric value={q.bandeja} onChange={set("bandeja")} />
-        <Field label="Maloqueira" placeholder="Quantidade" numeric value={q.maloqueira} onChange={set("maloqueira")} />
-        <Field label="Legumes" placeholder="Quantidade" numeric value={q.legumes} onChange={set("legumes")} />
-        <Field label="Água de coco" placeholder="Quantidade" numeric value={q.agua} onChange={set("agua")} />
-      </div>
-
-      {status === "err" && <div className="mt-3"><Banner kind="err">Necessário lançar pelo menos um valor!</Banner></div>}
-
-      <button onClick={() => toast("Imagem base anexada ao lançamento", "ok")} className="press mt-3 w-full rounded-xl border border-chip-line/70 bg-chip/30 px-4 py-3 flex items-center gap-3">
-        <span className="text-[18px]">🧺</span>
-        <span className="flex-1 text-left text-[13px] font-bold text-pine">Imagem base do lançamento</span>
-        <Camera size={17} className="text-fern" />
+      <p className="text-[13px] font-bold text-ink mt-4 mb-2">Registro de comprovante de entrega</p>
+      <input ref={file} type="file" accept="image/*" capture="environment" hidden onChange={(e) => {
+        const f = e.target.files?.[0]
+        if (f) setPhoto(URL.createObjectURL(f))
+      }} />
+      <button onClick={() => file.current?.click()} className="press w-full rounded-2xl border border-line bg-[#f7fbf5] min-h-[72px] flex items-center justify-center gap-3 px-3 overflow-hidden">
+        {photo ? (
+          <>
+            <img src={photo} className="h-14 w-14 rounded-lg object-cover" alt="canhoto" />
+            <span className="text-[12px] font-semibold text-brand-dark flex items-center gap-1"><CircleCheck size={15} className="anim-check" /> Foto anexada — toque para trocar</span>
+          </>
+        ) : (
+          <>
+            <Icon3D name="canhoto" className="w-12 h-12" />
+            <span className="text-[12px] font-semibold text-ink">Tire uma foto do canhoto assinado</span>
+          </>
+        )}
       </button>
+      <p className="text-[10.5px] text-[#c27a12] mt-2 leading-4">Não esqueça que precisamos da foto da assinatura do recebedor.</p>
+      {err && <p className="text-[12px] text-red-600 font-semibold mt-1.5 anim-shake">{err}</p>}
 
-      <BtnPrimary className="mt-4" onClick={liberar}>Liberar</BtnPrimary>
+      <Btn className="w-full mt-3" onClick={submit}><FilePlus2 size={15} />Registrar</Btn>
+
+      <div className="rounded-2xl border border-line p-3 mt-3">
+        <p className={cx('text-[11px] font-semibold mb-1.5', G)}>Registrado por você nas últimas 6 horas</p>
+        {recent.map((r, i) => (
+          <p key={i} className="text-[12px] text-ink leading-5 anim-fade">{r.c} — Nota {r.n}</p>
+        ))}
+      </div>
+      <div className="mt-3">
+        <Field label="Código Cliente" value={cod} onChange={setCod} placeholder="Código Cliente" />
+      </div>
     </Modal>
-  );
+  )
 }
 
-/* ============ 3 · Conferência de carregamento ============ */
-export function ConferenciaPopup({
-  open, onClose, ordem, expected, onConfirmed, onProdutoErrado, toast,
-}: {
-  open: boolean; onClose: () => void; ordem: string; expected: number;
-  onConfirmed: () => void; onProdutoErrado: () => void; toast: PushToast;
-}) {
-  const [motorista, setMotorista] = useState("");
-  const [input, setInput] = useState("");
-  const [total, setTotal] = useState(0);
-  const [scanning, setScanning] = useState(false);
-
-  const scan = () => {
-    if (scanning || total >= expected) return;
-    setScanning(true);
-    setTimeout(() => {
-      setInput(String(Math.min(6, expected - total)));
-      setScanning(false);
-    }, 1100);
-  };
-
-  const add = () => {
-    const v = parseInt(input) || 0;
-    if (v <= 0) { onProdutoErrado(); return; }
-    const t = total + v;
-    setTotal(t); setInput("");
-    if (t >= expected) {
-      toast(`Entrega ${ordem} conferida e confirmada`, "ok");
-      onConfirmed();
-      onClose();
-    }
-  };
-
+/* ---------- Registro de saídas de caixas ---------- */
+export function RegistroSaidas({ onClose, onDone }: { onClose: () => void; onDone: (q: Record<string, number>) => void }) {
+  const [t, setT] = useState({ rota: '', mot: '', data: '02/12/2026', cod: '', prod: '' })
+  const [q, setQ] = useState({ caixotao: '', outros: '', bandeja: '', maloqueira: '', legumes: '', coco: '' })
+  const [err, setErr] = useState(false)
+  const [ok, setOk] = useState(true)
+  const sq = (k: keyof typeof q) => (v: string) => { setQ({ ...q, [k]: v }); setErr(false) }
+  const n = (s: string) => parseInt(s || '0', 10)
+  const submit = () => {
+    if (Object.values(q).every((x) => !x)) { setErr(true); return }
+    onDone({ Bandeja: n(q.bandeja), Caixotão: n(q.caixotao), Maloqueira: n(q.maloqueira), Total: Object.values(q).reduce((a, b) => a + n(b), 0) })
+  }
   return (
-    <Modal open={open} onClose={onClose} title="Conferência de carregamento" icon={<PackageSearch size={20} className="text-fern" />}>
-      <div className="space-y-3">
-        <Field label="Motorista terceirizado" placeholder="Motorista" value={motorista} onChange={setMotorista} />
-        <Field label="Data da entrega" placeholder="02/12/2026" value="02/12/2026" onChange={() => {}} />
+    <Modal open onClose={onClose} title={<>Registro de saídas de Caixas</>} icon={<Icon3D name="boxes" className="w-10 h-10 -mt-1" />}>
+      {ok && (
+        <div className="flex items-center gap-2 rounded-xl bg-chip text-brand-dark text-[11px] font-semibold px-3 py-2.5 mb-3 anim-pop">
+          <CircleCheck size={15} /> <span className="flex-1">Rotina cadastrada com sucesso!</span>
+          <button onClick={() => setOk(false)}><X size={14} /></button>
+        </div>
+      )}
+      <div className="space-y-2.5">
+        <Field label="Rota" value={t.rota} onChange={(v) => setT({ ...t, rota: v })} placeholder="Rota" />
+        <Field label="Motorista" value={t.mot} onChange={(v) => setT({ ...t, mot: v })} placeholder="Motorista" />
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Data de saída" value={t.data} onChange={(v) => setT({ ...t, data: v })} placeholder="02/12/2026" />
+          <Field label="Código do cliente" value={t.cod} onChange={(v) => setT({ ...t, cod: v })} placeholder="código" />
+        </div>
+        <Field label="Cliente / Produto" value={t.prod} onChange={(v) => setT({ ...t, prod: v })} placeholder="Cliente / Produto" />
       </div>
-      <p className="text-[12px] font-bold text-pine mt-4 mb-1.5">Escolha a Câmera</p>
-      <Viewfinder hint="Aponte para o código de barras" scanning={scanning} onTap={scan} />
+      <p className="text-[14px] font-bold text-ink mt-4 mb-2">Quantidades</p>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Caixotão" numeric value={q.caixotao} onChange={sq('caixotao')} placeholder="Quantidade" />
+        <Field label="Outros" numeric value={q.outros} onChange={sq('outros')} placeholder="Quantidade" />
+        <Field label="Bandeja" numeric value={q.bandeja} onChange={sq('bandeja')} placeholder="Quantidade" />
+        <Field label="Maloqueira" numeric value={q.maloqueira} onChange={sq('maloqueira')} placeholder="Quantidade" />
+        <Field label="Legumes" numeric value={q.legumes} onChange={sq('legumes')} placeholder="Quantidade" />
+        <Field label="Água de coco" numeric value={q.coco} onChange={sq('coco')} placeholder="Quantidade" />
+      </div>
+      {err && (
+        <div className="flex items-center gap-2 rounded-xl bg-[#ffe3e3] text-[#c62828] text-[11px] font-semibold px-3 py-2.5 mt-3 anim-shake">
+          <AlertTriangle size={15} /> Necessário lançar pelo menos um valor!
+        </div>
+      )}
+      <div className="flex items-center gap-3 rounded-2xl border border-line bg-[#f7fbf5] p-2 mt-3">
+        <Icon3D name="boxes" className="w-12 h-12" />
+        <span className="flex-1 text-[12px] font-semibold text-ink">Imagem base do lançamento</span>
+        <Camera size={16} className={cx(G, 'mr-2')} />
+      </div>
+      <Btn className="w-full mt-3" onClick={submit}><Check size={16} />Liberar</Btn>
+    </Modal>
+  )
+}
 
-      <p className="text-[12px] font-bold text-fern mt-4 mb-1.5">Conferência caixa a caixa</p>
-      <div className="flex items-center gap-2">
+/* ---------- Conferência de carregamento ---------- */
+export function ConferenciaCarga({ onClose, onWrong, onDone }: { onClose: () => void; onWrong: () => void; onDone: (total: number) => void }) {
+  const [mot, setMot] = useState('')
+  const [code, setCode] = useState('')
+  const [total, setTotal] = useState(0)
+  const [bump, setBump] = useState(0)
+  const add = (c: string) => {
+    if (!c) return
+    if (c === '0000' || /^0+$/.test(c)) return onWrong()
+    setTotal((t) => t + 1); setBump((b) => b + 1); setCode('')
+  }
+  return (
+    <Modal open onClose={onClose} title="Conferência de carregamento" icon={<Icon3D name="coconut" className="w-10 h-10 -mt-1" />}>
+      <div className="space-y-2.5">
+        <Field label="Motorista terceirizado" value={mot} onChange={setMot} placeholder="Motorista" />
+        <Field label="Data de entrega" value="02/12/2026" readOnly />
+      </div>
+      <p className="text-[13px] font-bold text-ink mt-4 mb-2">Escolha a Câmera</p>
+      <Scanner className="h-[130px]" text="Aponte para o código de barras" onScan={() => add(String(7890000 + Math.floor(Math.random() * 9999)))} />
+      <p className="text-[11px] font-medium text-[#51654f] mt-3 mb-1.5">Conferência caixa a caixa</p>
+      <div className="flex items-center gap-2.5">
         <input
-          type="number" inputMode="numeric" value={input} placeholder="0"
-          onChange={(e) => setInput(e.target.value)}
-          className="flex-1 rounded-xl bg-chip/60 border border-chip-line/60 px-3.5 py-3 text-[15px] font-bold text-pine outline-none focus:border-leaf focus:ring-4 focus:ring-leaf/15"
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+          onKeyDown={(e) => e.key === 'Enter' && add(code)}
+          inputMode="numeric"
+          placeholder="0"
+          className="flex-1 h-12 rounded-xl bg-[#f1f8ee] border border-line px-3.5 text-[14px] focus:border-brand"
         />
-        <button onClick={add} className="press p-3.5 rounded-full bg-leaf text-white shadow-[0_8px_18px_-8px_rgba(23,163,71,0.7)]" aria-label="adicionar">
-          <Plus size={20} />
+        <button onClick={() => add(code)} className="press w-11 h-11 rounded-full bg-brand text-[#0c2a14] flex items-center justify-center shadow-[0_8px_14px_-8px_rgba(48,209,88,.9)]">
+          <Plus size={22} strokeWidth={2.6} />
         </button>
       </div>
-      <div className="mt-2.5 rounded-xl bg-chip border border-chip-line px-4 py-3 flex items-center justify-between">
-        <span className="text-[13px] font-bold text-fern">Total</span>
-        <span key={total} className="pop font-display text-[18px] font-extrabold text-pine">{total}</span>
+      <p className="text-[10.5px] text-[#8a9c88] mt-1.5">Digite 0000 para simular um produto errado.</p>
+      <div className="flex items-center justify-between rounded-xl bg-[#f1f8ee] border border-line h-12 px-3.5 mt-3">
+        <span className={cx('text-[12px] font-semibold', G)}>Total</span>
+        <span key={bump} className="text-[18px] font-bold anim-check">{total}</span>
       </div>
-      {total > 0 && total < expected && (
-        <p className="toast-in mt-2 text-[11.5px] font-bold text-amber">Conferência parcial: {total} de {expected} caixas da ordem {ordem}</p>
-      )}
+      <Btn className="w-full mt-3" onClick={() => onDone(total)}><Check size={16} />Liberar saída</Btn>
     </Modal>
-  );
+  )
 }
 
-/* ============ 4 · Check-in / Check-out ============ */
-export function CheckinPopup({ open, onClose, toast }: { open: boolean; onClose: () => void; toast: PushToast }) {
-  const [code, setCode] = useState("");
-  const go = (tipo: "in" | "out") => {
-    if (!code.trim()) { toast("Informe o código do cliente", "warn"); return; }
-    toast(`Check-${tipo} realizado · ${hora()}`, "ok");
-    setCode(""); onClose();
-  };
+/* ---------- Produto errado ---------- */
+export function ProdutoErrado({ onClose }: { onClose: () => void }) {
   return (
-    <Modal open={open} onClose={onClose} title="Check-in / Check-out" icon={<MapPin size={20} className="text-fern" />}>
-      <Field label="Cliente" placeholder="Código do cliente" value={code} onChange={setCode} />
-      <div className="grid grid-cols-2 gap-3 mt-4">
-        <BtnPrimary onClick={() => go("in")} icon={<MapPin size={16} />}>Check-in</BtnPrimary>
-        <BtnOutline onClick={() => go("out")} icon={<MapPin size={16} />}>Check-out</BtnOutline>
+    <Modal open onClose={onClose} title={<>Atenção produto Errado!!</>} icon={<AlertTriangle size={18} className={cx(G, 'mt-1')} />}>
+      <div className="flex items-center gap-2 rounded-xl bg-[#ffe3e3] text-[#c62828] text-[13px] font-bold px-3.5 py-3.5 anim-shake">
+        <AlertTriangle size={16} /> Atenção produto Errado!!
       </div>
     </Modal>
-  );
-}
-
-/* ============ 5 · Aviso de caixa ============ */
-export function AvisoCaixaPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
-  return (
-    <Modal open={open} onClose={onClose} title="Solicitação de Recolhimento de Caixas" icon={<Boxes size={20} className="text-fern" />}>
-      <p className="text-[13.5px] font-semibold text-pine/85 mb-4">Cliente exemplo — Rua Exemplo, 123</p>
-      <BtnPrimary onClick={onClose}>Entendi</BtnPrimary>
-    </Modal>
-  );
-}
-
-/* ============ 6 · Aviso de recolhimento ============ */
-export function AvisoRecolhimentoPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
-  return (
-    <Modal open={open} onClose={onClose} title="Solicitação de Recolhimento" icon={<Recycle size={20} className="text-fern" />}>
-      <p className="text-[13.5px] font-semibold text-pine/85 mb-4">Fornecedor exemplo — Av. Exemplo, 456</p>
-      <BtnPrimary onClick={onClose}>Entendi</BtnPrimary>
-    </Modal>
-  );
-}
-
-/* ============ 7 · Confirmação de Descarregamento ============ */
-export function DescarregarPopup({ open, onClose, toast }: { open: boolean; onClose: () => void; toast: PushToast }) {
-  const [q, setQ] = useState({ caixotao: "", outros: "", bandeja: "", caixaPq: "" });
-  const set = (k: string) => (v: string) => setQ((s) => ({ ...s, [k]: v }));
-  return (
-    <Modal open={open} onClose={onClose} title="Confirmação de Descarregamento" icon={<Truck size={20} className="text-fern" />}>
-      <div className="space-y-3">
-        <Field label="Cliente" placeholder="Cliente" value="" onChange={() => {}} />
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Caixotão" placeholder="Quantidade" numeric value={q.caixotao} onChange={set("caixotao")} />
-          <Field label="Outros" placeholder="Quantidade" numeric value={q.outros} onChange={set("outros")} />
-          <Field label="Bandeja" placeholder="Quantidade" numeric value={q.bandeja} onChange={set("bandeja")} />
-          <Field label="Caixa pq" placeholder="Quantidade" numeric value={q.caixaPq} onChange={set("caixaPq")} />
-        </div>
-      </div>
-      <BtnPrimary className="mt-4" icon={<Pencil size={16} />} onClick={() => { toast("Descarregamento atualizado com sucesso", "ok"); onClose(); }}>
-        Alterar
-      </BtnPrimary>
-    </Modal>
-  );
-}
-
-/* ============ 8 · Alerta de divergência ============ */
-export function DivergenciaPopup({ open, onCancel, onConfirm }: { open: boolean; onCancel: () => void; onConfirm: () => void }) {
-  return (
-    <Modal open={open} onClose={onCancel} title="Lançamento duplicado" icon={<span className="text-amber"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></span>}>
-      <p className="text-[13px] font-semibold text-pine/80 leading-relaxed mb-4">
-        Caro usuário, já existe um lançamento de retorno de caixas dessa loja hoje. Deseja continuar?
-      </p>
-      <div className="grid grid-cols-2 gap-3">
-        <BtnOutline onClick={onCancel}>Cancelar</BtnOutline>
-        <BtnPrimary onClick={onConfirm}>Realizar lançamento</BtnPrimary>
-      </div>
-    </Modal>
-  );
-}
-
-/* ============ 9 · AVISOS gerais ============ */
-function AvisoCard({ titulo, badge, desc, d1, d2 }: { titulo: string; badge?: string; desc: string; d1: string; d2: string }) {
-  return (
-    <div className="rounded-2xl border border-line bg-white/70 p-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <p className="font-display font-bold text-[13.5px] text-pine">{titulo}</p>
-        {badge && <span className="badge-dot text-[10px] font-extrabold text-white bg-leaf rounded-full px-2 py-0.5">{badge}</span>}
-      </div>
-      <p className="text-[11.5px] font-medium text-mist mt-0.5 mb-2.5">{desc}</p>
-      <div className="grid grid-cols-2 gap-2">
-        <div className="rounded-lg bg-chip px-2.5 py-1.5">
-          <p className="text-[9.5px] font-bold text-fern">Data início</p>
-          <p className="text-[11.5px] font-extrabold text-pine">{d1}</p>
-        </div>
-        <div className="rounded-lg bg-chip px-2.5 py-1.5">
-          <p className="text-[9.5px] font-bold text-fern">Data fim</p>
-          <p className="text-[11.5px] font-extrabold text-pine">{d2}</p>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export function AvisosPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
-  return (
-    <Modal open={open} onClose={onClose} title="Avisos Gerais" icon={<BellRing size={20} className="text-fern" />}>
-      <div className="space-y-3">
-        <AvisoCard titulo="Manutenção programada" badge="Novo!" desc="Sistema indisponível no sábado das 22h às 23h." d1="02/12/2026" d2="09/12/2026" />
-        <AvisoCard titulo="Novo procedimento de carga" desc="Confira o checklist antes de sair para a rota." d1="02/12/2026" d2="09/12/2026" />
-      </div>
-      <BtnPrimary className="mt-4" onClick={onClose}>OK</BtnPrimary>
-    </Modal>
-  );
-}
-
-/* ============ 10 · Produto errado ============ */
-export function ProdutoErradoPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
-  return (
-    <Modal open={open} onClose={onClose} title="Atenção produto Errado!!" icon={<span className="text-amber"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></span>}>
-      <Banner kind="err">Atenção produto Errado!!</Banner>
-    </Modal>
-  );
+  )
 }
