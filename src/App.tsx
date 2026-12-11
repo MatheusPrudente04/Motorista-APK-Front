@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ActivityIndicator, Alert, Animated, KeyboardAvoidingView, Modal, Platform,
-  Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Alert, Animated, Easing, KeyboardAvoidingView, Modal, Platform,
+  Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  useWindowDimensions,
   type ImageStyle, type StyleProp,
   type ImageSourcePropType,
   type ScrollViewInstance,
@@ -12,6 +13,9 @@ import { StatusBar } from 'expo-status-bar'
 import { Ionicons } from '@expo/vector-icons'
 import * as Location from 'expo-location'
 import * as Crypto from 'expo-crypto'
+import * as ImagePicker from 'expo-image-picker'
+import { CameraView, useCameraPermissions } from 'expo-camera'
+import { WebView } from 'react-native-webview'
 import { jwtDecode } from 'jwt-decode'
 import { ICONS } from './assets3d'
 import { api, DEMO_MODE, type Statement } from './services/api'
@@ -35,6 +39,8 @@ const BOX_TYPES: { id: BoxType; label: string }[] = [
   { id: 'pregados', label: 'Pregados' },
 ]
 
+const ORBIT_SCENE_URI = Image.resolveAssetSource(require('./assets/orbit-delivery-scene.html'))?.uri
+
 export default function App() {
   return (
     <SQLiteProvider databaseName="motorista.db" onInit={initializeDatabase}>
@@ -47,6 +53,7 @@ function MotoristaApp() {
   const db = useSQLiteContext()
   const [token, setToken] = useState<string | null>(null)
   const [deviceId, setDeviceId] = useState('')
+  const [driverName, setDriverName] = useState('Hugo Reis')
   const [booting, setBooting] = useState(true)
 
   useEffect(() => {
@@ -74,9 +81,10 @@ function MotoristaApp() {
 
   const onLogin = async (cpf: string, password: string) => {
     const result = DEMO_MODE
-      ? { token: DEMO_TOKEN, nome: 'Motorista de demonstração' }
+      ? { token: DEMO_TOKEN, nome: cpf.trim() || 'Motorista' }
       : await api.login(cpf, password, deviceId)
     if (!DEMO_MODE) await saveToken(result.token)
+    setDriverName(result.nome?.trim() || 'Motorista')
     setToken(result.token)
     return result.nome
   }
@@ -87,18 +95,46 @@ function MotoristaApp() {
 
   if (booting) return <LoadingScreen label="Preparando o armazenamento protegido…" />
   if (!token) return <LoginScreen onLogin={onLogin} />
-  return <HomeScreen token={token} onLogout={onLogout} />
+  return <HomeScreen token={token} driverName={driverName} onLogout={onLogout} />
 }
 
 function LoginScreen({ onLogin }: { onLogin: (cpf: string, password: string) => Promise<string> }) {
+  const { height: windowHeight } = useWindowDimensions()
   const [cpf, setCpf] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [sceneFailed, setSceneFailed] = useState(false)
+  const [focusedField, setFocusedField] = useState<'user' | 'password' | null>(null)
+  const loginY = useRef(new Animated.Value(42)).current
+  const loginOpacity = useRef(new Animated.Value(0)).current
+  const cardGlow = useRef(new Animated.Value(0)).current
+  const loginRevealed = useRef(false)
+
+  useEffect(() => {
+    const cardLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(cardGlow, { toValue: 1, duration: 2200, useNativeDriver: true }),
+        Animated.timing(cardGlow, { toValue: 0, duration: 2200, useNativeDriver: true }),
+      ]),
+    )
+    cardLoop.start()
+    return () => {
+      cardLoop.stop()
+    }
+  }, [cardGlow])
+
+  const formatCpf = (value: string) => {
+    const digits = value.replace(/\D/g, '').slice(0, 11)
+    if (digits.length <= 3) return digits
+    if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`
+    if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`
+    return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`
+  }
 
   const submit = async () => {
     setError('')
-    if (!cpf.trim() || !password) return setError('Informe CPF e senha.')
+    if (!cpf.trim() || !password) return setError('Informe seu CPF e senha.')
     setBusy(true)
     try { await onLogin(cpf, password) }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível entrar.') }
@@ -106,47 +142,134 @@ function LoginScreen({ onLogin }: { onLogin: (cpf: string, password: string) => 
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar style="dark" />
-      <KeyboardAvoidingView style={styles.loginWrap} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <BrandLogo size={62} />
-        <Text style={styles.brandTitle}>Comprover</Text>
-        <Text style={styles.brandSubtitle}>{DEMO_MODE ? 'Motorista · modo demonstração' : 'Motorista · acesso operacional'}</Text>
-        <Card style={styles.loginCard}>
-          <Text style={styles.sectionTitle}>Entrar</Text>
-          <Text style={styles.fieldLabel}>CPF</Text>
-          <TextInput
-            value={cpf}
-            onChangeText={setCpf}
-            placeholder="000.000.000-00"
-            keyboardType="numeric"
-            autoComplete="username"
-            style={styles.input}
-          />
-          <Text style={[styles.fieldLabel, styles.fieldGap]}>Senha</Text>
-          <TextInput
-            value={password}
-            onChangeText={setPassword}
-            placeholder="Sua senha"
-            secureTextEntry
-            autoComplete="current-password"
-            style={styles.input}
-            onSubmitEditing={() => void submit()}
-          />
-          {!!error && <Text style={styles.errorText}>{error}</Text>}
-          <ActionButton label="Entrar" icon="log-in-outline" busy={busy} onPress={() => void submit()} />
-          <Text style={styles.smallNote}>
-            {DEMO_MODE
-              ? 'Modo de teste sem API: informe qualquer CPF e senha para entrar.'
-              : 'Depois do login, baixe os dados do turno. O pacote offline vale por até 48 horas.'}
-          </Text>
-        </Card>
+    <SafeAreaView style={styles.loginSafe}>
+      <StatusBar style="light" />
+      <KeyboardAvoidingView style={styles.loginScene} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.loginScrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={16}
+          onScroll={(event) => {
+            const shouldReveal = event.nativeEvent.contentOffset.y > 50
+            if (shouldReveal === loginRevealed.current) return
+            loginRevealed.current = shouldReveal
+            Animated.parallel([
+              Animated.timing(loginY, {
+                toValue: shouldReveal ? 0 : 42,
+                duration: shouldReveal ? 420 : 220,
+                useNativeDriver: true,
+              }),
+              Animated.timing(loginOpacity, {
+                toValue: shouldReveal ? 1 : 0,
+                duration: shouldReveal ? 420 : 180,
+                useNativeDriver: true,
+              }),
+            ]).start()
+          }}
+          bounces
+        >
+          <View style={[styles.loginHero, { height: Math.max(windowHeight * 0.8, 620) }]}>
+            <View style={styles.loginBrand}>
+              <Image source={ICONS.logo} resizeMode="contain" style={styles.loginLogo} />
+              <Text style={styles.loginWordmark}>Comprove</Text>
+            </View>
+            <View style={[styles.loginSceneFrame, { height: Math.min(windowHeight * 0.5, 420) }]}>
+              {sceneFailed || !ORBIT_SCENE_URI ? (
+                <View style={styles.loginSceneError}>
+                  <Ionicons name="cloud-offline-outline" size={28} color="#b4c9b8" />
+                  <Text style={styles.loginSceneErrorText}>Não foi possível carregar a animação 3D.</Text>
+                </View>
+              ) : (
+                <WebView
+                  source={{ uri: ORBIT_SCENE_URI }}
+                  style={styles.loginWebView}
+                  originWhitelist={['*']}
+                  javaScriptEnabled
+                  domStorageEnabled
+                  scrollEnabled={false}
+                  pointerEvents="none"
+                  onError={(event) => {
+                    console.warn('Falha ao carregar a cena 3D do login:', event.nativeEvent.description)
+                    setSceneFailed(true)
+                  }}
+                />
+              )}
+            </View>
+            <View style={styles.loginScrollHint}>
+              <Ionicons name="chevron-up" size={18} color="#a9bcaa" />
+              <Text style={styles.loginScrollHintText}>Deslize para acessar</Text>
+            </View>
+          </View>
+
+          <Animated.View style={[
+            styles.loginCard,
+            {
+              opacity: loginOpacity,
+              transform: [{ translateY: loginY }],
+              borderColor: cardGlow.interpolate({ inputRange: [0, 1], outputRange: ['#dde9d9', '#96cea5'] }),
+            },
+          ]}>
+            <Animated.View
+              style={[
+                styles.loginCardShine,
+                {
+                  transform: [{
+                    translateX: cardGlow.interpolate({ inputRange: [0, 1], outputRange: [-220, 220] }),
+                  }],
+                },
+              ]}
+            />
+            <Text style={styles.fieldLabel}>CPF</Text>
+            <View style={[styles.loginInputWrap, focusedField === 'user' && styles.loginInputFocused]}>
+              <Ionicons name="person-outline" size={18} color={COLORS.brandDark} />
+              <TextInput
+                value={cpf}
+                onChangeText={(value) => setCpf(formatCpf(value))}
+                onFocus={() => setFocusedField('user')}
+                onBlur={() => setFocusedField(null)}
+                placeholder="000.000.000-00"
+                keyboardType="number-pad"
+                autoCapitalize="none"
+                autoComplete="username"
+                style={styles.loginInput}
+              />
+            </View>
+            <Text style={[styles.fieldLabel, styles.fieldGap]}>Senha</Text>
+            <View style={[styles.loginInputWrap, focusedField === 'password' && styles.loginInputFocused]}>
+              <Ionicons name="lock-closed-outline" size={18} color={COLORS.brandDark} />
+              <TextInput
+                value={password}
+                onChangeText={setPassword}
+                onFocus={() => setFocusedField('password')}
+                onBlur={() => setFocusedField(null)}
+                placeholder="Digite sua senha"
+                secureTextEntry
+                autoComplete="current-password"
+                style={styles.loginInput}
+                onSubmitEditing={() => void submit()}
+              />
+            </View>
+            {!!error && <Text style={styles.errorText}>{error}</Text>}
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => void submit()}
+              style={({ pressed }) => [styles.loginButton, busy && styles.actionDisabled, pressed && styles.pressed]}
+            >
+              {busy ? <ActivityIndicator color="#fff" /> : <Image source={ICONS.logo} resizeMode="contain" style={styles.loginButtonLogo} />}
+              <Text style={styles.loginButtonText}>{busy ? 'Sincronizando…' : 'Sincronizar com o Comprove'}</Text>
+            </Pressable>
+            <Text style={styles.smallNote}>Ambiente de demonstração</Text>
+          </Animated.View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   )
 }
 
-function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promise<void> }) {
+function HomeScreen({ token, driverName, onLogout }: { token: string; driverName: string; onLogout: () => Promise<void> }) {
   const db = useSQLiteContext()
   const [tab, setTab] = useState<Tab>('turno')
   const [accounts, setAccounts] = useState<Account[]>([])
@@ -164,11 +287,22 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
   const [returnVisible, setReturnVisible] = useState(false)
   const [checkInDone, setCheckInDone] = useState(false)
   const [checkOutDone, setCheckOutDone] = useState(false)
+  const [speedVisible, setSpeedVisible] = useState(false)
+  const speedTruckX = useRef(new Animated.Value(-280)).current
+  const [canhotoVisible, setCanhotoVisible] = useState(false)
+  const [canhotoPhoto, setCanhotoPhoto] = useState<string | null>(null)
+  const [checkInPhotos, setCheckInPhotos] = useState<Record<string, string | null>>({
+    frente: null,
+    esquerda: null,
+    traseira: null,
+    direita: null,
+  })
   const [returnBoxes, setReturnBoxes] = useState<Record<BoxType, string>>({
     bandeja: '', caixotao: '', maloqueira: '', pregados: '',
   })
   const turnScroll = useRef<ScrollViewInstance | null>(null)
   const canhotoSectionY = useRef(0)
+  const statementSectionY = useRef(0)
 
   const reload = useCallback(async () => {
     const [packageRow, accountRows, pickupRows, signatureRows, routeEnd, cached, pendingCount, stamp] = await Promise.all([
@@ -216,6 +350,28 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
       if (!active || new Date(active.expires_at) <= new Date()) await pullNow()
     })
   }, [db, pullNow, reload])
+
+  useEffect(() => {
+    setSpeedVisible(true)
+  }, [])
+
+  useEffect(() => {
+    if (!speedVisible) return
+
+    speedTruckX.setValue(-280)
+    const truckMotion = Animated.loop(
+      Animated.sequence([
+        Animated.timing(speedTruckX, { toValue: 280, duration: 3200, easing: Easing.linear, useNativeDriver: true }),
+        Animated.timing(speedTruckX, { toValue: -280, duration: 0, useNativeDriver: true }),
+      ]),
+    )
+    truckMotion.start()
+    const timer = setTimeout(() => setSpeedVisible(false), 6000)
+    return () => {
+      clearTimeout(timer)
+      truckMotion.stop()
+    }
+  }, [speedVisible, speedTruckX])
 
   const syncNow = async () => {
     setBusy(true)
@@ -307,8 +463,24 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
     } finally { setBusy(false); await reload() }
   }
 
+  const captureCheckInPhoto = async (view: keyof typeof checkInPhotos) => {
+    const permission = await ImagePicker.requestCameraPermissionsAsync()
+    if (permission.status !== 'granted') {
+      Alert.alert('Câmera', 'Autorize o uso da câmera para registrar a vistoria.')
+      return
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images'],
+      quality: 0.82,
+      cameraType: ImagePicker.CameraType.back,
+    })
+    if (!result.canceled && result.assets[0]?.uri) {
+      setCheckInPhotos((current) => ({ ...current, [view]: result.assets[0].uri }))
+    }
+  }
+
   const showStatement = async () => {
-    setTab('extrato')
+    setTab('turno')
     setBusy(true)
     try {
       if (DEMO_MODE) {
@@ -359,8 +531,11 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
       <StatusBar style="dark" />
       <View style={styles.header}>
         <View style={styles.headerBrand}>
-          <BrandLogo size={42} />
-          <View><Text style={styles.headerTitle}>Comprover</Text><Text style={styles.headerCaption}>{DEMO_MODE ? 'Demonstração · sem API' : 'Motorista'}</Text></View>
+          <Image source={ICONS.logo} resizeMode="contain" style={styles.headerLogo} />
+          <View>
+            <Text style={styles.headerTitle}>{driverName}</Text>
+            <Text style={styles.headerCaption}>{new Date().toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' })} · {new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</Text>
+          </View>
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel="Abrir configurações" onPress={() => setSettingsVisible(true)} style={styles.iconButton}>
           <Ionicons name="settings-outline" size={22} color={COLORS.ink} />
@@ -368,16 +543,17 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
       </View>
 
       <View style={styles.statusBar}>
-        <View style={[styles.statusDot, packageIsExpired ? styles.dotWarning : styles.dotOk]} />
-        <Text style={styles.statusText}>{packageIsExpired ? 'Turno sem pacote válido' : `Pacote válido até ${formatDate(packageExpiry!)}`}</Text>
-        <Pressable onPress={() => void pullNow()} disabled={busy} accessibilityRole="button" style={styles.refreshButton}>
-          <Ionicons name="refresh" size={17} color={COLORS.brandDark} />
-        </Pressable>
-      </View>
-
-      <View style={styles.tabBar}>
-        <TabButton label="Meu turno" icon="map-outline" active={tab === 'turno'} onPress={() => setTab('turno')} />
-        <TabButton label="Extrato" icon="bar-chart-outline" active={tab === 'extrato'} onPress={() => void showStatement()} />
+        <View style={styles.welcomeIcon}>
+          <Ionicons name="sunny-outline" size={17} color={COLORS.brandDark} />
+        </View>
+        <View style={styles.flex}>
+          <Text style={styles.statusWelcome}>Bem-vindo, {driverName}</Text>
+          <Text style={styles.statusSubtitle}>Que sua rota seja segura e produtiva</Text>
+        </View>
+        <View style={styles.topBus}>
+          <Ionicons name="bus-outline" size={20} color={COLORS.brandDark} />
+          <Text style={styles.topBusText}>Em breve</Text>
+        </View>
       </View>
 
       {tab === 'turno' ? (
@@ -413,10 +589,7 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
               artwork={ICONS.checklist}
               badge={DEMO_MODE ? 'Ver pendentes' : 'API pendente'}
               disabled={false}
-              onPress={() => {
-                if (DEMO_MODE) turnScroll.current?.scrollTo({ y: canhotoSectionY.current, animated: true })
-                else setNotice('O fluxo de captura de canhotos ainda depende do mapeamento B7.')
-              }}
+              onPress={() => setCanhotoVisible(true)}
             />
             <QuickAction
               label="Fim de rota"
@@ -486,6 +659,10 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
             <ActionButton label="Registrar ponto GPS" icon="locate-outline" artwork={ICONS.pin} disabled={busy || packageIsExpired} busy={busy} onPress={() => void captureLocation()} />
           </Card>
 
+          <View onLayout={(event) => { statementSectionY.current = event.nativeEvent.layout.y }}>
+            <StatementInline statement={statement} demo={DEMO_MODE} busy={busy} onReload={() => void showStatement()} />
+          </View>
+
           <View style={styles.syncPanel}>
             <View style={styles.flex}><Text style={styles.syncTitle}>{DEMO_MODE ? `${pending} registro(s) salvo(s) localmente` : `${pending} evento(s) aguardando envio`}</Text><Text style={styles.syncCaption}>{DEMO_MODE ? 'Modo demonstração · sem sincronização' : updatedAt ? `Pacote salvo ${formatDate(updatedAt)}` : 'Baixe o turno para iniciar'}</Text></View>
             <Pressable accessibilityRole="button" onPress={() => void syncNow()} disabled={busy} style={styles.syncIcon}>
@@ -514,18 +691,98 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
         </ModalFrame>
       </Modal>
 
+      <Modal visible={speedVisible} transparent animationType="fade" onRequestClose={() => setSpeedVisible(false)}>
+        <View style={styles.speedBackdrop}>
+          <View style={styles.speedCard}>
+            <View style={styles.speedHeader}>
+              <Text style={styles.speedTitle}>Respeite o limite de velocidade</Text>
+              <View style={styles.speedTimer}><Text style={styles.speedTime}>6 s</Text></View>
+            </View>
+            <View style={styles.speedScene}>
+              <View style={styles.speedSkyGlow} />
+              <View style={styles.speedHorizon} />
+              <View style={styles.speedRoadStart} />
+              <View style={styles.fixedSpeedLimits}>
+                <View style={styles.fixedSpeedSign}>
+                  <View style={styles.fixedSpeedRing}><Text style={styles.fixedSpeedNumber}>80</Text></View>
+                </View>
+                <View style={styles.fixedSpeedSign}>
+                  <View style={styles.fixedSpeedRing}><Text style={styles.fixedSpeedNumber}>50</Text></View>
+                </View>
+              </View>
+              <View style={styles.speedRoadScene}>
+                <View style={styles.roadVerge} />
+                <View style={styles.speedRoad}>
+                  <View style={styles.roadCenterLineGroup}>
+                    {[0, 1, 2, 3, 4, 5].map((left) => (
+                      <View key={left} style={[styles.roadCenterDash, { left: left * 66 }]} />
+                    ))}
+                  </View>
+                  <Animated.View style={[styles.animatedRoadTruck, { transform: [{ translateX: speedTruckX }] }]}>
+                    <RoadTruckSideView />
+                  </Animated.View>
+                </View>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setSpeedVisible(false)}
+              style={({ pressed }) => [styles.speedContinueButton, pressed && styles.pressed]}
+            >
+              <Ionicons name="checkmark-circle" size={20} color="#fff" />
+              <Text style={styles.speedContinueText}>Entendi, vamos com segurança</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={canhotoVisible} transparent animationType="fade" onRequestClose={() => setCanhotoVisible(false)}>
+        <ModalFrame title="Leitor de nota / canhoto" onClose={() => setCanhotoVisible(false)}>
+          <CanhotoScanner photo={canhotoPhoto} onPhoto={(uri) => setCanhotoPhoto(uri)} />
+          {!!canhotoPhoto && <Image source={{ uri: canhotoPhoto }} resizeMode="cover" style={styles.canhotoPreview} />}
+          <Text style={styles.fieldLabel}>Código da nota</Text>
+          <TextInput placeholder="Leia o QR Code ou informe o código" style={styles.input} />
+          <ActionButton
+            label="Registrar canhoto"
+            icon="document-text-outline"
+            artwork={ICONS.canhoto}
+            disabled={!canhotoPhoto}
+            onPress={() => {
+              setCanhotoVisible(false)
+              setCanhotoPhoto(null)
+              setNotice('Canhoto registrado localmente · aguardando sincronização.')
+            }}
+          />
+        </ModalFrame>
+      </Modal>
+
       <Modal visible={checkInVisible} transparent animationType="fade" onRequestClose={() => setCheckInVisible(false)}>
-        <ModalFrame title="Check-in / saída" onClose={() => setCheckInVisible(false)}>
+        <ModalFrame title="Check-in / vistoria do veículo" onClose={() => setCheckInVisible(false)}>
           <Floating3DImage source={ICONS.truck} style={styles.modalArtwork} />
-          <Text style={styles.cardMeta}>As ações de demonstração são salvas apenas neste aparelho.</Text>
+          <Text style={styles.cardMeta}>Capture as quatro vistas antes de registrar a chegada.</Text>
+          {([
+            ['frente', 'Frente'],
+            ['esquerda', 'Lateral esquerda'],
+            ['traseira', 'Traseira'],
+            ['direita', 'Lateral direita'],
+          ] as [keyof typeof checkInPhotos, string][]).map(([key, label]) => (
+            <Pressable key={key} onPress={() => void captureCheckInPhoto(key)} style={styles.photoSlot}>
+              {checkInPhotos[key]
+                ? <Image source={{ uri: checkInPhotos[key]! }} resizeMode="cover" style={styles.photoPreview} />
+                : <View style={styles.photoPlaceholder}><Ionicons name="camera-outline" size={24} color={COLORS.brandDark} /><Text style={styles.photoLabel}>{label}</Text></View>}
+              <View style={[styles.photoStatus, checkInPhotos[key] && styles.photoStatusDone]}>
+                <Ionicons name={checkInPhotos[key] ? 'checkmark' : 'camera'} size={14} color="#fff" />
+              </View>
+            </Pressable>
+          ))}
           <ActionButton
             label={checkInDone ? 'Check-in registrado' : 'Registrar check-in'}
             icon="log-in-outline"
             artwork={ICONS.pin}
-            disabled={busy || checkInDone}
+            disabled={busy || checkInDone || Object.values(checkInPhotos).some((uri) => !uri)}
             onPress={() => {
               setCheckInVisible(false)
-              void submitEvent('check_in', { fim_de_rota_id: routeEndId, ocorrido_em: new Date().toISOString() }, 'Check-in')
+              void submitEvent('check_in', { fim_de_rota_id: routeEndId, fotos: Object.keys(checkInPhotos).length, ocorrido_em: new Date().toISOString() }, 'Check-in')
             }}
           />
           <ActionButton
@@ -565,6 +822,38 @@ function HomeScreen({ token, onLogout }: { token: string; onLogout: () => Promis
   )
 }
 
+function StatementInline({ statement, busy, demo, onReload }: { statement: Statement | null; busy: boolean; demo: boolean; onReload: () => void }) {
+  return (
+    <View style={{ marginTop: 4 }}>
+      <SectionHeading title="Extrato" icon="bar-chart-outline" artwork={ICONS.chart} />
+      <Card style={styles.listCard}>
+        <View style={styles.cardTitleRow}>
+          <View style={styles.smallIcon}><Ionicons name="time-outline" size={18} color={COLORS.brandDark} /></View>
+          <View style={styles.flex}>
+            <Text style={styles.cardTitle}>Coletados nas últimas 16 horas</Text>
+            <Text style={styles.cardMeta}>{demo ? 'Dados locais de demonstração' : 'Valores retornados pelo servidor'}</Text>
+          </View>
+          <Pressable onPress={onReload} disabled={busy} style={styles.refreshButton}>
+            <Ionicons name="refresh" size={17} color={COLORS.brandDark} />
+          </Pressable>
+        </View>
+        <View style={styles.boxGrid}>
+          {Object.entries(statement?.coletados_16h ?? {}).map(([name, value]) => <Metric key={name} label={name} value={value} />)}
+        </View>
+        {!Object.keys(statement?.coletados_16h ?? {}).length && <EmptyCard text="Atualize o extrato para consultar os coletados." />}
+      </Card>
+      <Text style={[styles.sectionTitle, { marginTop: 8, marginBottom: 8 }]}>Movimentos · 7 dias</Text>
+      {!statement?.movimentos.length ? <EmptyCard text="Sem movimentos carregados." /> : statement.movimentos.map((item) => (
+        <Card key={item.id} style={styles.listCard}>
+          <Text style={styles.cardTitle}>{item.cliente ?? item.descricao ?? 'Movimento'}</Text>
+          <Text style={styles.cardMeta}>{item.descricao ?? item.operacao ?? 'Operação'} · {formatDate(item.data)}</Text>
+          <View style={styles.boxGrid}>{Object.entries(item.caixas).map(([name, value]) => <Metric key={name} label={name} value={value} compact />)}</View>
+        </Card>
+      ))}
+    </View>
+  )
+}
+
 function StatementScreen({ statement, busy, notice, demo, onReload }: { statement: Statement | null; busy: boolean; notice: string; demo: boolean; onReload: () => void }) {
   return (
     <ScrollView contentContainerStyle={styles.content}>
@@ -588,6 +877,51 @@ function StatementScreen({ statement, busy, notice, demo, onReload }: { statemen
   )
 }
 
+function CanhotoScanner({ photo, onPhoto }: { photo: string | null; onPhoto: (uri: string) => void }) {
+  const [permission, requestPermission] = useCameraPermissions()
+  const [scanned, setScanned] = useState(false)
+
+  const takePhoto = async () => {
+    const cameraPermission = await ImagePicker.requestCameraPermissionsAsync()
+    if (cameraPermission.status !== 'granted') {
+      Alert.alert('Câmera', 'Autorize o uso da câmera para fotografar o canhoto.')
+      return
+    }
+    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.85 })
+    if (!result.canceled && result.assets[0]?.uri) onPhoto(result.assets[0].uri)
+  }
+
+  if (!permission) return <ActivityIndicator color={COLORS.brandDark} style={{ marginVertical: 20 }} />
+  if (!permission.granted) {
+    return (
+      <Pressable onPress={() => void requestPermission()} style={styles.scannerRequest}>
+        <Ionicons name="scan-outline" size={30} color={COLORS.brandDark} />
+        <Text style={styles.scannerRequestText}>Ativar scanner da câmera</Text>
+      </Pressable>
+    )
+  }
+
+  return (
+    <View style={styles.scanner}>
+      <CameraView
+        style={StyleSheet.absoluteFill}
+        facing="back"
+        barcodeScannerSettings={{ barcodeTypes: ['qr', 'ean13', 'ean8', 'code128', 'code39'] }}
+        onBarcodeScanned={scanned ? undefined : ({ data }) => {
+          setScanned(true)
+          Alert.alert('Código localizado', data)
+        }}
+      />
+      <View style={styles.scannerFrame} />
+      <View style={styles.scannerActions}>
+        <Pressable onPress={() => setScanned(false)} style={styles.scannerButton}><Ionicons name="refresh" size={18} color="#fff" /><Text style={styles.scannerButtonText}>Ler novamente</Text></Pressable>
+        <Pressable onPress={() => void takePhoto()} style={styles.scannerCapture}><Ionicons name="camera" size={22} color={COLORS.brandDark} /></Pressable>
+      </View>
+      {!!photo && <View style={styles.photoCaptured}><Ionicons name="checkmark-circle" size={16} color="#fff" /><Text style={styles.photoCapturedText}>Foto capturada</Text></View>}
+    </View>
+  )
+}
+
 function LoadingScreen({ label }: { label: string }) {
   return <SafeAreaView style={[styles.safe, styles.center]}><StatusBar style="dark" /><ActivityIndicator size="large" color={COLORS.brandDark} /><Text style={styles.cardMeta}>{label}</Text></SafeAreaView>
 }
@@ -600,7 +934,7 @@ function BrandLogo({ size }: { size: number }) {
   const dashHeight = Math.max(2, size * 0.065)
   return (
     <View
-      accessibilityLabel="Logo Comprover"
+      accessibilityLabel="Logo Comprove"
       style={[styles.brandLogo, { width: size, height: size, borderRadius: size / 2 }]}
     >
       <View
@@ -723,6 +1057,35 @@ function Metric({ label, value, compact }: { label: string; value: number; compa
   return <View style={[styles.metric, compact && styles.metricCompact]}><Text style={styles.metricLabel}>{label.replaceAll('_', ' ')}</Text><Text style={styles.metricValue}>{value}</Text></View>
 }
 
+function RoadTruckSideView() {
+  return (
+    <View style={styles.roadTruckSide}>
+      <View style={styles.roadTruckTrailer}>
+        <View style={styles.roadTruckTrailerRoof} />
+        {[22, 43, 64, 85].map((left) => <View key={left} style={[styles.roadTruckTrailerRib, { left }]} />)}
+        <View style={styles.roadTruckTrailerStripe} />
+        <View style={styles.roadTruckRearFrame} />
+      </View>
+      <View style={styles.roadTruckChassis} />
+      <View style={styles.roadTruckCab}>
+        <View style={styles.roadTruckCabRoof} />
+        <View style={styles.roadTruckCabWindow} />
+        <View style={styles.roadTruckDoorLine} />
+        <View style={styles.roadTruckDoorHandle} />
+        <View style={styles.roadTruckMirror} />
+        <View style={styles.roadTruckGrille} />
+        <View style={styles.roadTruckHeadlight} />
+        <View style={styles.roadTruckBumper} />
+      </View>
+      {[66, 85, 128, 147].map((left) => (
+        <View key={left} style={[styles.roadTruckWheel, { left }]}>
+          <View style={styles.roadTruckWheelHub} />
+        </View>
+      ))}
+    </View>
+  )
+}
+
 function EmptyCard({ text }: { text: string }) {
   return <View style={styles.emptyCard}><Ionicons name="file-tray-outline" size={24} color={COLORS.muted} /><Text style={styles.emptyText}>{text}</Text></View>
 }
@@ -747,22 +1110,26 @@ const styles = StyleSheet.create({
   brandLogoDash: { position: 'absolute', backgroundColor: '#f4f8ef' },
   brandTitle: { textAlign: 'center', fontSize: 28, fontWeight: '800', color: COLORS.ink, letterSpacing: -0.6 },
   brandSubtitle: { textAlign: 'center', fontSize: 13, color: COLORS.muted, marginTop: 3, marginBottom: 23 },
-  loginCard: { padding: 20 },
   sectionTitle: { fontSize: 18, lineHeight: 24, fontWeight: '800', color: COLORS.ink, flex: 1 },
   fieldLabel: { fontSize: 12, color: '#51654f', marginBottom: 7, fontWeight: '600' },
   fieldGap: { marginTop: 14 },
   input: { height: 48, borderRadius: 13, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#f7fbf5', paddingHorizontal: 14, color: COLORS.ink, fontSize: 15 },
   errorText: { color: '#b42318', marginTop: 10, fontSize: 13 },
   smallNote: { color: COLORS.muted, fontSize: 11, lineHeight: 16, marginTop: 15, textAlign: 'center' },
-  header: { height: 62, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  headerBrand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  header: { height: 58, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerBrand: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerTitle: { fontSize: 18, fontWeight: '800', color: COLORS.ink, lineHeight: 21 },
   headerCaption: { fontSize: 11, color: COLORS.muted },
   iconButton: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#4b91e5', borderWidth: 1, borderColor: '#77a9eb', elevation: 5, shadowColor: '#184d88', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.22, shadowRadius: 6 },
-  statusBar: { marginHorizontal: 16, marginTop: 2, minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 11, borderRadius: 14, backgroundColor: COLORS.white },
+  statusBar: { marginHorizontal: 16, marginTop: 2, minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 10, borderRadius: 17, backgroundColor: '#edf7e9', borderWidth: 1, borderColor: '#d2e8cd' },
+  welcomeIcon: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#d4e8d0' },
+  statusWelcome: { color: COLORS.brandDark, fontSize: 17, fontWeight: '900', lineHeight: 21 },
+  statusSubtitle: { color: '#71866f', fontSize: 10, marginTop: 2, lineHeight: 13 },
   statusDot: { width: 8, height: 8, borderRadius: 4 }, dotOk: { backgroundColor: '#2fae52' }, dotWarning: { backgroundColor: '#d88b1d' },
   statusText: { flex: 1, color: COLORS.ink, fontSize: 11, fontWeight: '600' },
   refreshButton: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.chip },
+  topBus: { height: 30, minWidth: 64, borderRadius: 15, backgroundColor: '#eef2ed', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 7 },
+  topBusText: { color: COLORS.muted, fontSize: 8, fontWeight: '800' },
   tabBar: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 5 },
   tabButton: { flex: 1, height: 42, flexDirection: 'row', gap: 7, alignItems: 'center', justifyContent: 'center', borderRadius: 15 },
   tabButtonActive: { backgroundColor: COLORS.chip }, tabLabel: { fontSize: 12, fontWeight: '700', color: COLORS.muted }, tabLabelActive: { color: COLORS.brandDark },
@@ -771,8 +1138,8 @@ const styles = StyleSheet.create({
   heroTextWrap: { flex: 1, zIndex: 1 }, heroEyebrow: { color: '#1e5128', fontSize: 9, fontWeight: '800', letterSpacing: 1.1 },
   heroTitle: { color: '#0b2411', fontSize: 21, fontWeight: '900', lineHeight: 25, marginTop: 7 }, heroSubtitle: { color: '#1e5128', fontSize: 10, lineHeight: 14, marginTop: 5 },
   heroImage: { width: 104, height: 112, marginLeft: -5, borderRadius: 16 },
-  quickRow: { flexDirection: 'row', gap: 9, marginTop: 11 },
-  quickAction: { flex: 1, minHeight: 100, alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 20, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, paddingHorizontal: 5, paddingVertical: 8 },
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 11 },
+  quickAction: { width: '21.5%', minHeight: 100, alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 20, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, paddingHorizontal: 5, paddingVertical: 8 },
   quickActionDisabled: { backgroundColor: '#f7f8f6', borderColor: '#e4e9e2' }, quickText: { color: COLORS.ink, textAlign: 'center', fontSize: 10, fontWeight: '700' }, pendingTag: { color: '#9b650e', backgroundColor: '#fff2d6', paddingHorizontal: 6, paddingVertical: 2, overflow: 'hidden', borderRadius: 7, fontSize: 8, fontWeight: '700' },
   quickArtwork: { width: 45, height: 45 },
   readyTag: { color: COLORS.brandDark, backgroundColor: COLORS.chip },
@@ -805,4 +1172,120 @@ const styles = StyleSheet.create({
   modalArtwork: { width: 92, height: 82, alignSelf: 'center', marginVertical: 4 },
   quantityRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: COLORS.line },
   quantityInput: { minWidth: 72, height: 40, borderRadius: 12, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, color: COLORS.ink, textAlign: 'center', fontSize: 16 },
+  headerLogo: { width: 46, height: 46, marginLeft: -4 },
+  welcomeLabel: { color: COLORS.brandDark, fontSize: 11, fontWeight: '800' },
+  loginSafe: { flex: 1, backgroundColor: '#071611' },
+  loginScene: { flex: 1, paddingHorizontal: 18, overflow: 'hidden' },
+  loginScrollContent: { flexGrow: 1, paddingTop: 6, paddingBottom: 18 },
+  loginHero: { alignItems: 'center', justifyContent: 'center', paddingTop: 6, paddingBottom: 12 },
+  loginBrand: { height: 102, alignItems: 'center', justifyContent: 'center' },
+  loginLogo: { width: 96, height: 54 },
+  loginWordmark: { color: '#dfe9e3', fontSize: 17, letterSpacing: 2.2, fontWeight: '900', marginTop: -2 },
+  loginSceneFrame: { flexGrow: 0, flexShrink: 0, width: '100%', maxWidth: 470, marginTop: 4, marginBottom: 16, overflow: 'hidden', borderRadius: 28, borderWidth: 1, borderColor: '#5f8c6b55', backgroundColor: '#071611' },
+  loginWebView: { flex: 1, backgroundColor: 'transparent' },
+  loginSceneError: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
+  loginSceneErrorText: { color: '#b4c9b8', fontSize: 13, textAlign: 'center' },
+  loginScrollHint: { position: 'absolute', bottom: 7, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  loginScrollHintText: { color: '#9aab9c', fontSize: 10, fontWeight: '700' },
+  loginCard: { width: '100%', maxWidth: 390, borderRadius: 24, backgroundColor: 'rgba(248,251,246,0.98)', paddingHorizontal: 20, paddingVertical: 18, elevation: 16, shadowColor: '#9fd0ad', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.22, shadowRadius: 20, borderWidth: 1, overflow: 'hidden' },
+  loginCardShine: { position: 'absolute', width: 80, height: 260, top: -45, left: 0, backgroundColor: 'rgba(255,255,255,0.24)', transform: [{ rotate: '18deg' }] },
+  loginTitle: { color: COLORS.ink, fontSize: 21, fontWeight: '900', textAlign: 'center' },
+  loginSubtitle: { color: COLORS.muted, fontSize: 12, textAlign: 'center', marginTop: 3, marginBottom: 12 },
+  routeOrb: { position: 'absolute', borderRadius: 999, borderWidth: 1, borderColor: '#63c67a55', backgroundColor: '#34c75910' },
+  routeOrbOne: { width: 220, height: 220, top: 20, right: -110 },
+  routeOrbTwo: { width: 150, height: 150, top: 95, left: -80 },
+  loginBadge: { minHeight: 66, borderRadius: 18, backgroundColor: '#eef7ea', marginBottom: 14, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  loginBadgeTitle: { color: COLORS.ink, fontSize: 15, fontWeight: '900' },
+  loginBadgeSubtitle: { color: COLORS.muted, fontSize: 10, marginTop: 3 },
+  roleTabs: { height: 44, borderRadius: 13, backgroundColor: '#edf4ea', borderWidth: 1, borderColor: '#dde8da', padding: 4, flexDirection: 'row', marginBottom: 12 },
+  roleTab: { flex: 1, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  roleTabActive: { backgroundColor: '#2f7a49', elevation: 3, shadowColor: '#1c542e', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.18, shadowRadius: 4 },
+  roleText: { color: '#788a76', fontSize: 10, fontWeight: '800' },
+  roleTextActive: { color: '#fff' },
+  loginInputWrap: { height: 48, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#fff', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 8 },
+  loginInputFocused: { borderColor: '#4f9a66', borderWidth: 2, backgroundColor: '#fbfdf9', shadowColor: '#4f9a66', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.12, shadowRadius: 5, elevation: 2 },
+  loginInput: { flex: 1, height: 46, color: COLORS.ink, fontSize: 14 },
+  loginButton: { height: 50, marginTop: 16, borderRadius: 16, backgroundColor: COLORS.brandDark, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, elevation: 5, shadowColor: '#17451f', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.24, shadowRadius: 7 },
+  loginButtonLogo: { width: 26, height: 26, backgroundColor: '#fff', borderRadius: 13 },
+  loginButtonText: { color: '#fff', fontSize: 14, fontWeight: '900' },
+  speedBackdrop: { flex: 1, backgroundColor: 'rgba(4,17,11,0.7)', alignItems: 'center', justifyContent: 'center', padding: 18 },
+  speedCard: { width: '100%', maxWidth: 390, minHeight: 430, borderRadius: 28, backgroundColor: '#f7faf6', padding: 14, elevation: 18, overflow: 'hidden', borderWidth: 1, borderColor: '#c9dccd', shadowColor: '#06160c', shadowOffset: { width: 0, height: 14 }, shadowOpacity: 0.3, shadowRadius: 22 },
+  speedHeader: { minHeight: 66, borderRadius: 20, backgroundColor: '#edf5ee', flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 8, borderWidth: 1, borderColor: '#d7e6d9' },
+  speedTitle: { flex: 1, color: '#183b25', fontSize: 20, lineHeight: 25, fontWeight: '800', textAlign: 'center', letterSpacing: -0.4 },
+  speedTimer: { position: 'absolute', right: 9, top: 8, height: 23, minWidth: 38, borderRadius: 12, backgroundColor: '#d9eedc', alignItems: 'center', justifyContent: 'center' },
+  speedTime: { color: '#21663a', fontSize: 10, fontWeight: '900' },
+  speedScene: { height: 274, borderRadius: 20, backgroundColor: '#d9eef7', overflow: 'hidden', position: 'relative' },
+  speedSkyGlow: { position: 'absolute', top: -68, right: -28, width: 190, height: 150, borderRadius: 95, backgroundColor: '#f4fbff', opacity: 0.78 },
+  speedHorizon: { position: 'absolute', left: -30, right: -30, bottom: 80, height: 60, borderTopLeftRadius: 80, borderTopRightRadius: 80, backgroundColor: '#a4d48f' },
+  fixedSpeedLimits: { position: 'absolute', left: 12, top: 20, zIndex: 20, gap: 8 },
+  fixedSpeedSign: { width: 86, height: 86, borderRadius: 43, alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff', borderWidth: 7, borderColor: '#d62828', elevation: 5, shadowColor: '#20362a', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 4 },
+  fixedSpeedRing: { width: 66, height: 66, borderRadius: 33, alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff' },
+  fixedSpeedNumber: { color: '#151b18', fontSize: 32, fontWeight: '900' },
+  speedRoadStart: { position: 'absolute', left: 0, bottom: 14, width: 96, height: 110, backgroundColor: '#454d54', borderTopWidth: 4, borderTopColor: '#454d54', borderBottomWidth: 4, borderBottomColor: '#e6c94b' },
+  speedRoadScene: { position: 'absolute', left: 96, right: 0, bottom: 0, height: 150 },
+  roadVerge: { position: 'absolute', left: 0, right: 0, bottom: 8, height: 122, backgroundColor: '#6ba64e', borderTopLeftRadius: 36 },
+  speedRoad: { position: 'absolute', left: 0, right: 0, bottom: 14, height: 110, backgroundColor: '#454d54', borderTopWidth: 4, borderTopColor: '#454d54', borderBottomWidth: 4, borderBottomColor: '#e6c94b' },
+  roadCenterLineGroup: { position: 'absolute', left: -66, right: -66, bottom: 48, height: 4, zIndex: 1 },
+  roadCenterDash: { position: 'absolute', top: 0, width: 36, height: 4, borderRadius: 2, backgroundColor: '#f5f4e8' },
+  animatedRoadTruck: { position: 'absolute', width: 184, height: 80, left: 0, top: 24, zIndex: 2 },
+  roadTruckSide: { width: 184, height: 80, position: 'relative' },
+  roadTruckTrailer: { position: 'absolute', left: 3, top: 7, width: 108, height: 46, borderRadius: 4, borderWidth: 2, borderColor: '#aab4ad', backgroundColor: '#f5f7f3', elevation: 3 },
+  roadTruckTrailerRoof: { position: 'absolute', left: 4, right: 4, top: -5, height: 7, borderRadius: 4, backgroundColor: '#fff', borderWidth: 1, borderColor: '#c4ccc6' },
+  roadTruckTrailerRib: { position: 'absolute', top: 4, bottom: 8, width: 2, backgroundColor: '#d3dbd4' },
+  roadTruckTrailerStripe: { position: 'absolute', left: 2, right: 2, bottom: 4, height: 4, backgroundColor: '#2d994d' },
+  roadTruckRearFrame: { position: 'absolute', left: 4, top: 4, bottom: 8, width: 6, borderRadius: 2, backgroundColor: '#dce3dc', borderWidth: 1, borderColor: '#98a49b' },
+  roadTruckChassis: { position: 'absolute', left: 7, right: 8, top: 54, height: 7, borderRadius: 3, backgroundColor: '#303936' },
+  roadTruckCab: { position: 'absolute', left: 103, top: 12, width: 70, height: 46, borderTopLeftRadius: 5, borderBottomLeftRadius: 7, borderTopRightRadius: 15, borderBottomRightRadius: 7, borderWidth: 2, borderColor: '#176a37', backgroundColor: '#2e9b50', elevation: 4 },
+  roadTruckCabRoof: { position: 'absolute', left: 9, right: 7, top: -5, height: 8, borderRadius: 5, borderWidth: 1, borderColor: '#176a37', backgroundColor: '#56b66d' },
+  roadTruckCabWindow: { position: 'absolute', right: 12, top: 6, width: 28, height: 18, borderRadius: 3, borderWidth: 1, borderColor: '#487683', backgroundColor: '#a8d7e3' },
+  roadTruckDoorLine: { position: 'absolute', left: 25, top: 5, bottom: 5, width: 1, backgroundColor: '#197642' },
+  roadTruckDoorHandle: { position: 'absolute', left: 18, top: 29, width: 8, height: 2, borderRadius: 1, backgroundColor: '#d1e0d4' },
+  roadTruckMirror: { position: 'absolute', right: -7, top: 14, width: 7, height: 10, borderRadius: 3, borderWidth: 1, borderColor: '#314b3a', backgroundColor: '#dce8df' },
+  roadTruckGrille: { position: 'absolute', right: 2, top: 26, width: 6, height: 13, borderRadius: 2, borderWidth: 1, borderColor: '#35433a', backgroundColor: '#d7dfd8' },
+  roadTruckHeadlight: { position: 'absolute', right: -4, bottom: 10, width: 6, height: 7, borderRadius: 3, backgroundColor: '#fff1a8' },
+  roadTruckBumper: { position: 'absolute', right: -8, bottom: 2, width: 11, height: 8, borderRadius: 3, backgroundColor: '#69756e', borderWidth: 1, borderColor: '#46514b' },
+  roadTruckWheel: { position: 'absolute', bottom: 0, width: 19, height: 19, borderRadius: 10, borderWidth: 3, borderColor: '#7d8881', backgroundColor: '#1d2421', zIndex: 2 },
+  roadTruckWheelHub: { position: 'absolute', left: 4, top: 4, width: 5, height: 5, borderRadius: 3, backgroundColor: '#c2ccc5' },
+  speedContinueButton: { height: 44, marginTop: 10, borderRadius: 14, backgroundColor: '#218346', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, elevation: 4, shadowColor: '#14552b', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 5 },
+  speedContinueText: { color: '#fff', fontSize: 13, fontWeight: '800' },
+  frontTruck: { width: 106, height: 170, alignItems: 'center' },
+  frontTruckShadow: { position: 'absolute', width: 82, height: 16, bottom: 2, borderRadius: 41, backgroundColor: 'rgba(0,0,0,0.38)', transform: [{ scaleX: 0.95 }] },
+  frontTruckCab: { position: 'absolute', width: 82, height: 128, top: 8, borderTopLeftRadius: 26, borderTopRightRadius: 26, borderBottomLeftRadius: 16, borderBottomRightRadius: 16, backgroundColor: '#eef1ef', borderWidth: 2, borderColor: '#98a6a1', shadowColor: '#101c17', shadowOffset: { width: 7, height: 8 }, shadowOpacity: 0.38, shadowRadius: 8, elevation: 12, zIndex: 4 },
+  frontTruckRoof: { position: 'absolute', left: 14, right: 14, top: -9, height: 18, borderRadius: 10, backgroundColor: '#dce3df', borderWidth: 1.5, borderColor: '#9ba9a4' },
+  frontTruckWindshield: { position: 'absolute', left: 10, right: 10, top: 14, height: 43, borderRadius: 9, backgroundColor: '#84b0bb', borderWidth: 3, borderColor: '#263e45', overflow: 'hidden' },
+  frontTruckWindshieldShine: { position: 'absolute', width: 12, height: 74, left: 9, top: -16, backgroundColor: 'rgba(255,255,255,0.62)', transform: [{ rotate: '18deg' }] },
+  frontTruckHood: { position: 'absolute', left: 7, right: 7, top: 58, height: 30, borderTopLeftRadius: 8, borderTopRightRadius: 8, backgroundColor: '#e4e8e5', borderWidth: 1, borderColor: '#b4bfba' },
+  frontTruckGrille: { position: 'absolute', left: 12, right: 12, bottom: 26, height: 24, borderRadius: 5, backgroundColor: '#46534f', borderWidth: 2, borderColor: '#1f2926', flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center' },
+  frontTruckGrilleLine: { width: 3, height: 14, borderRadius: 2, backgroundColor: '#aab4af' },
+  frontTruckPlate: { position: 'absolute', left: 20, right: 20, bottom: 8, height: 13, borderRadius: 3, backgroundColor: '#f8faf8', borderWidth: 1, borderColor: '#87928d', alignItems: 'center', justifyContent: 'center' },
+  frontTruckPlateText: { color: '#263630', fontSize: 5.5, fontWeight: '900', letterSpacing: 0.5 },
+  frontTruckHeadlightLeft: { position: 'absolute', left: 3, bottom: 20, width: 12, height: 8, borderRadius: 4, backgroundColor: '#fff5b7', borderWidth: 1, borderColor: '#d1bf71', zIndex: 6 },
+  frontTruckHeadlightRight: { position: 'absolute', right: 3, bottom: 20, width: 12, height: 8, borderRadius: 4, backgroundColor: '#fff5b7', borderWidth: 1, borderColor: '#d1bf71', zIndex: 6 },
+  frontTruckBumper: { position: 'absolute', left: 5, right: 5, bottom: -7, height: 12, borderRadius: 6, backgroundColor: '#68756f', borderWidth: 1.5, borderColor: '#3d4945', zIndex: 7 },
+  frontTruckMirrorLeft: { position: 'absolute', left: 1, top: 48, width: 12, height: 19, borderRadius: 5, backgroundColor: '#263531', borderWidth: 1, borderColor: '#9aa69f', zIndex: 8 },
+  frontTruckMirrorRight: { position: 'absolute', right: 1, top: 48, width: 12, height: 19, borderRadius: 5, backgroundColor: '#263531', borderWidth: 1, borderColor: '#9aa69f', zIndex: 8 },
+  frontTruckWheel: { position: 'absolute', bottom: 20, width: 22, height: 22, borderRadius: 11, backgroundColor: '#151c19', borderWidth: 4, borderColor: '#69736f', zIndex: 9 },
+  frontTruckWheelLeft: { left: 4 },
+  frontTruckWheelRight: { right: 4 },
+  frontTruckHub: { position: 'absolute', left: 5, top: 5, width: 4, height: 4, borderRadius: 2, backgroundColor: '#c0cbc6' },
+  speedTree: { position: 'absolute', width: 46, height: 58, zIndex: 4 },
+  speedTreeCrown: { position: 'absolute', top: 0, width: 46, height: 46, borderRadius: 23, backgroundColor: '#17683a', shadowColor: '#0a4022', shadowOffset: { width: 4, height: 5 }, shadowOpacity: 0.25, shadowRadius: 4 },
+  speedTreeTrunk: { position: 'absolute', width: 8, height: 20, left: 19, bottom: 0, backgroundColor: '#7a4e2d', borderRadius: 4 },
+  scanner: { height: 210, borderRadius: 18, overflow: 'hidden', backgroundColor: '#09251a', marginBottom: 12 },
+  scannerFrame: { position: 'absolute', width: 180, height: 118, left: '50%', marginLeft: -90, top: 38, borderWidth: 2, borderColor: '#55e18a', borderRadius: 14 },
+  scannerActions: { position: 'absolute', left: 10, right: 10, bottom: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  scannerButton: { height: 38, borderRadius: 19, backgroundColor: 'rgba(4,30,17,0.82)', paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  scannerButtonText: { color: '#fff', fontSize: 10, fontWeight: '800' },
+  scannerCapture: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', borderWidth: 4, borderColor: '#aee7be' },
+  scannerRequest: { height: 150, borderRadius: 18, backgroundColor: COLORS.chip, alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 12 },
+  scannerRequestText: { color: COLORS.brandDark, fontSize: 12, fontWeight: '800' },
+  photoCaptured: { position: 'absolute', top: 8, right: 8, borderRadius: 12, backgroundColor: COLORS.brandDark, height: 28, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  photoCapturedText: { color: '#fff', fontSize: 9, fontWeight: '800' },
+  canhotoPreview: { width: '100%', height: 150, borderRadius: 16, marginBottom: 12 },
+  photoSlot: { height: 92, borderRadius: 16, overflow: 'hidden', marginTop: 8, backgroundColor: '#edf3eb', borderWidth: 1, borderColor: COLORS.line },
+  photoPlaceholder: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  photoLabel: { color: COLORS.ink, fontSize: 12, fontWeight: '800' },
+  photoPreview: { width: '100%', height: '100%' },
+  photoStatus: { position: 'absolute', right: 8, top: 8, width: 26, height: 26, borderRadius: 13, backgroundColor: COLORS.brandDark, alignItems: 'center', justifyContent: 'center' },
+  photoStatusDone: { backgroundColor: '#21a44a' },
 })

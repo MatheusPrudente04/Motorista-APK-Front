@@ -1,6 +1,8 @@
 import type { ImageSourcePropType } from 'react-native'
 
 export const ICONS: Record<string, ImageSourcePropType> = {
+  logo: require('./assets/comprover-logo.png'),
+  earth: require('./assets/earth-texture.jpg'),
   hero: require('./assets/hero.jpg'),
   checklist: require('./assets/checklist.png'),
   canhoto: require('./assets/canhoto.png'),

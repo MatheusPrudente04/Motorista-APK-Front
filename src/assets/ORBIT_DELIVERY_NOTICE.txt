@@ -1,0 +1,7 @@
+The bundled 3D login scene is derived from Login-Motorista:
+https://github.com/MatheusPrudente04/Login-Motorista
+
+The scene was adapted for a local React Native WebView: page copy and navigation
+were removed, and its layout was constrained to the Comprove login screen.
+The upstream source declares SPDX-License-Identifier: Apache-2.0. See
+ORBIT_DELIVERY_LICENSE.txt for the license text.
