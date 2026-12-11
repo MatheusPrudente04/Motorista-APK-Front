@@ -603,11 +603,21 @@ function BrandLogo({ size }: { size: number }) {
       accessibilityLabel="Logo Comprover"
       style={[styles.brandLogo, { width: size, height: size, borderRadius: size / 2 }]}
     >
+      <View
+        style={[styles.brandLogoShine, {
+          left: size * 0.17,
+          top: size * 0.12,
+          width: size * 0.5,
+          height: Math.max(2, size * 0.1),
+          borderRadius: size,
+        }]}
+      />
       <View style={[styles.brandLogoDash, {
         left: size * 0.43,
         top: (size - dashHeight) / 2,
-        width: size * 0.43,
+        width: size * 0.65,
         height: dashHeight,
+        borderRadius: dashHeight / 2,
       }]} />
     </View>
   )
@@ -732,8 +742,9 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.mint },
   center: { alignItems: 'center', justifyContent: 'center', gap: 12 },
   loginWrap: { flex: 1, justifyContent: 'center', padding: 22 },
-  brandLogo: { backgroundColor: '#087b34', overflow: 'hidden', alignSelf: 'center', marginBottom: 13 },
-  brandLogoDash: { position: 'absolute', backgroundColor: '#f4f8ef', borderRadius: 3 },
+  brandLogo: { backgroundColor: '#347c42', borderWidth: 1, borderColor: '#559864', alignSelf: 'center', marginBottom: 13, elevation: 4, shadowColor: '#173f21', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.24, shadowRadius: 4 },
+  brandLogoShine: { position: 'absolute', backgroundColor: 'rgba(220, 255, 220, 0.12)' },
+  brandLogoDash: { position: 'absolute', backgroundColor: '#f4f8ef' },
   brandTitle: { textAlign: 'center', fontSize: 28, fontWeight: '800', color: COLORS.ink, letterSpacing: -0.6 },
   brandSubtitle: { textAlign: 'center', fontSize: 13, color: COLORS.muted, marginTop: 3, marginBottom: 23 },
   loginCard: { padding: 20 },
@@ -759,7 +770,7 @@ const styles = StyleSheet.create({
   hero: { minHeight: 137, paddingVertical: 17, paddingLeft: 18, paddingRight: 7, borderRadius: 26, backgroundColor: '#34c759', flexDirection: 'row', alignItems: 'center', overflow: 'hidden' },
   heroTextWrap: { flex: 1, zIndex: 1 }, heroEyebrow: { color: '#1e5128', fontSize: 9, fontWeight: '800', letterSpacing: 1.1 },
   heroTitle: { color: '#0b2411', fontSize: 21, fontWeight: '900', lineHeight: 25, marginTop: 7 }, heroSubtitle: { color: '#1e5128', fontSize: 10, lineHeight: 14, marginTop: 5 },
-  heroImage: { width: 104, height: 112, marginLeft: -5 },
+  heroImage: { width: 104, height: 112, marginLeft: -5, borderRadius: 16 },
   quickRow: { flexDirection: 'row', gap: 9, marginTop: 11 },
   quickAction: { flex: 1, minHeight: 100, alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 20, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, paddingHorizontal: 5, paddingVertical: 8 },
   quickActionDisabled: { backgroundColor: '#f7f8f6', borderColor: '#e4e9e2' }, quickText: { color: COLORS.ink, textAlign: 'center', fontSize: 10, fontWeight: '700' }, pendingTag: { color: '#9b650e', backgroundColor: '#fff2d6', paddingHorizontal: 6, paddingVertical: 2, overflow: 'hidden', borderRadius: 7, fontSize: 8, fontWeight: '700' },
