@@ -1,5 +1,9 @@
 import type { ExpoConfig } from 'expo/config'
 
+const apiUrl = process.env.EXPO_PUBLIC_API_URL ?? ''
+// O Android bloqueia HTTP sem TLS por padrão: libera só quando o build aponta para uma API em http:// (beta na rede local).
+const usesCleartextTraffic = apiUrl.startsWith('http://')
+
 const config: ExpoConfig = {
   name: 'Comprover Motorista',
   slug: 'comprover-motorista',
@@ -28,8 +32,10 @@ const config: ExpoConfig = {
     }],
     ['expo-audio', { microphonePermission: 'O microfone grava o áudio da entrega.' }],
     'expo-task-manager',
+    ['expo-build-properties', { android: { usesCleartextTraffic } }],
   ],
-  extra: { apiUrl: process.env.EXPO_PUBLIC_API_URL ?? '' },
+  owner: 'hugo8478',
+  extra: { apiUrl, eas: { projectId: '98513070-3919-4884-af1b-0584bafd3282' } },
 }
 
 export default config

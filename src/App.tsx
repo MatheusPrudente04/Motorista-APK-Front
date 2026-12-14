@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ActivityIndicator, Alert, Animated, AppState, Easing, KeyboardAvoidingView, Modal, Platform,
+  ActivityIndicator, Alert, Animated, AppState, Easing, KeyboardAvoidingView, Modal,
   Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
-  useWindowDimensions,
   type ImageStyle, type StyleProp,
   type ImageSourcePropType,
   type ScrollViewInstance,
@@ -17,9 +16,10 @@ import * as Crypto from 'expo-crypto'
 import * as ImagePicker from 'expo-image-picker'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio'
-import { WebView } from 'react-native-webview'
 import { jwtDecode } from 'jwt-decode'
 import { ICONS } from './assets3d'
+import { LoginScreen, type LoginResult } from './screens/LoginScreen'
+import { COLORS, sharedStyles } from './theme'
 import { api, DEMO_MODE, type Statement } from './services/api'
 import { DEMO_PULL, DEMO_STATEMENT, DEMO_TOKEN } from './services/demo'
 import { clearToken, getDeviceId, getSavedToken, saveToken } from './services/device'
@@ -79,8 +79,6 @@ function readInvoiceKey(data: string) {
   return key ? { nota: key.slice(25, 34), cnpj: key.slice(6, 20) } : null
 }
 
-const ORBIT_SCENE_URI = Image.resolveAssetSource(require('./assets/orbit-delivery-scene.html'))?.uri
-
 export default function App() {
   return (
     <SQLiteProvider databaseName={DATABASE_NAME} onInit={initializeDatabase}>
@@ -119,205 +117,25 @@ function MotoristaApp() {
     return () => { mounted = false }
   }, [])
 
-  const onLogin = async (cpf: string, password: string) => {
+  const onLogin = async (cpf: string, password: string): Promise<LoginResult> => {
     const result = DEMO_MODE
       ? { token: DEMO_TOKEN, nome: cpf.trim() || 'Motorista' }
       : await api.login(cpf, password, deviceId)
     if (!DEMO_MODE) await saveToken(result.token)
+    return result
+  }
+  const onAuthenticated = useCallback((result: LoginResult) => {
     setDriverName(result.nome?.trim() || 'Motorista')
     setToken(result.token)
-    return result.nome
-  }
-  const onLogout = async () => {
+  }, [])
+  const onLogout = useCallback(async () => {
     await clearToken()
     setToken(null)
-  }
+  }, [])
 
   if (booting) return <LoadingScreen label="Preparando o armazenamento protegido…" />
-  if (!token) return <LoginScreen onLogin={onLogin} />
+  if (!token) return <LoginScreen onLogin={onLogin} onAuthenticated={onAuthenticated} />
   return <HomeScreen token={token} driverName={driverName} onLogout={onLogout} />
-}
-
-// CPF (11 dígitos) ou CNPJ (14), com a máscara de cada um.
-function formatDocument(value: string) {
-  const d = value.replace(/\D/g, '').slice(0, 14)
-  if (d.length <= 11) {
-    if (d.length <= 3) return d
-    if (d.length <= 6) return `${d.slice(0, 3)}.${d.slice(3)}`
-    if (d.length <= 9) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6)}`
-    return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`
-  }
-  return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`
-}
-
-function LoginScreen({ onLogin }: { onLogin: (document: string, password: string) => Promise<string> }) {
-  const { height: windowHeight } = useWindowDimensions()
-  const [documentText, setDocumentText] = useState('')
-  const [password, setPassword] = useState('')
-  const [passwordVisible, setPasswordVisible] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [sceneFailed, setSceneFailed] = useState(false)
-  const [focusedField, setFocusedField] = useState<'user' | 'password' | null>(null)
-  const [sheetOpen, setSheetOpen] = useState(false)
-  const sheetY = useRef(new Animated.Value(windowHeight)).current
-  const backdrop = useRef(new Animated.Value(0)).current
-  const scroll = useRef<ScrollViewInstance>(null)
-
-  const openSheet = () => {
-    if (sheetOpen) return
-    setSheetOpen(true)
-    Animated.parallel([
-      Animated.spring(sheetY, { toValue: 0, useNativeDriver: true, damping: 22, stiffness: 190, mass: 0.9 }),
-      Animated.timing(backdrop, { toValue: 1, duration: 260, useNativeDriver: true }),
-    ]).start()
-  }
-
-  const closeSheet = () => {
-    if (busy) return
-    Animated.parallel([
-      Animated.timing(sheetY, { toValue: windowHeight, duration: 240, easing: Easing.in(Easing.cubic), useNativeDriver: true }),
-      Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
-    ]).start(() => {
-      setSheetOpen(false)
-      scroll.current?.scrollTo({ y: 0, animated: true })
-    })
-  }
-
-  const digits = documentText.replace(/\D/g, '')
-  const submit = async () => {
-    setError('')
-    if (digits.length !== 11 && digits.length !== 14) return setError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos).')
-    if (!password) return setError('Informe sua senha do Comprove.')
-    setBusy(true)
-    try { await onLogin(digits, password) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível entrar.') }
-    finally { setBusy(false) }
-  }
-
-  return (
-    <SafeAreaView style={styles.loginSafe}>
-      <StatusBar style="dark" />
-      <ScrollView
-        ref={scroll}
-        style={{ flex: 1 }}
-        contentContainerStyle={styles.loginScrollContent}
-        showsVerticalScrollIndicator={false}
-        scrollEventThrottle={16}
-        onScroll={(event) => {
-          // rolar para baixo abre o login
-          if (event.nativeEvent.contentOffset.y > 40) openSheet()
-        }}
-        bounces
-      >
-        {/* A cena (orbit-delivery-scene.html) traz marca, chamada e o planeta; ocupa a primeira tela inteira. */}
-        <View style={[styles.loginHero, { height: Math.max(windowHeight - 24, 600) }]}>
-          <View style={styles.loginSceneFrame}>
-            {sceneFailed || !ORBIT_SCENE_URI ? (
-              <View style={styles.loginSceneError}>
-                <Ionicons name="cloud-offline-outline" size={28} color="#6e8573" />
-                <Text style={styles.loginSceneErrorText}>Não foi possível carregar a animação 3D.</Text>
-              </View>
-            ) : (
-              <WebView
-                source={{ uri: ORBIT_SCENE_URI }}
-                style={styles.loginWebView}
-                originWhitelist={['*']}
-                javaScriptEnabled
-                domStorageEnabled
-                scrollEnabled={false}
-                pointerEvents="none"
-                onError={(event) => {
-                  console.warn('Falha ao carregar a cena 3D do login:', event.nativeEvent.description)
-                  setSceneFailed(true)
-                }}
-              />
-            )}
-          </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Acessar com sua conta Comprove" onPress={openSheet} style={styles.loginScrollHint}>
-            <Ionicons name="chevron-up" size={18} color="#2f8d41" />
-            <Text style={styles.loginScrollHintText}>Deslize para acessar</Text>
-          </Pressable>
-        </View>
-        {/* espaço para o gesto de rolar existir */}
-        <View style={{ height: 120 }} />
-      </ScrollView>
-
-      <Modal visible={sheetOpen} transparent animationType="none" statusBarTranslucent onRequestClose={closeSheet}>
-        <Animated.View style={[styles.sheetBackdrop, { opacity: backdrop }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={closeSheet} accessibilityLabel="Fechar" />
-        </Animated.View>
-        <KeyboardAvoidingView style={styles.sheetHost} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} pointerEvents="box-none">
-          <Animated.View style={[styles.sheet, { transform: [{ translateY: sheetY }] }]}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetHeader}>
-              <Image source={ICONS.logo} resizeMode="contain" style={styles.sheetLogo} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.sheetTitle}>Entrar no Comprove</Text>
-                <Text style={styles.sheetSubtitle}>Use o mesmo CPF ou CNPJ e senha do seu cadastro no Comprove.</Text>
-              </View>
-            </View>
-
-            <Text style={styles.fieldLabel}>CPF ou CNPJ</Text>
-            <View style={[styles.loginInputWrap, focusedField === 'user' && styles.loginInputFocused]}>
-              <Ionicons name="person-outline" size={18} color={COLORS.brandDark} />
-              <TextInput
-                value={documentText}
-                onChangeText={(value) => setDocumentText(formatDocument(value))}
-                onFocus={() => setFocusedField('user')}
-                onBlur={() => setFocusedField(null)}
-                placeholder="000.000.000-00"
-                placeholderTextColor="#9aab9c"
-                keyboardType="number-pad"
-                autoCapitalize="none"
-                autoComplete="username"
-                textContentType="username"
-                returnKeyType="next"
-                style={styles.loginInput}
-              />
-            </View>
-
-            <Text style={[styles.fieldLabel, styles.fieldGap]}>Senha</Text>
-            <View style={[styles.loginInputWrap, focusedField === 'password' && styles.loginInputFocused]}>
-              <Ionicons name="lock-closed-outline" size={18} color={COLORS.brandDark} />
-              <TextInput
-                value={password}
-                onChangeText={setPassword}
-                onFocus={() => setFocusedField('password')}
-                onBlur={() => setFocusedField(null)}
-                placeholder="Sua senha do Comprove"
-                placeholderTextColor="#9aab9c"
-                secureTextEntry={!passwordVisible}
-                autoComplete="current-password"
-                textContentType="password"
-                returnKeyType="go"
-                style={styles.loginInput}
-                onSubmitEditing={() => void submit()}
-              />
-              <Pressable hitSlop={10} onPress={() => setPasswordVisible((v) => !v)} accessibilityLabel={passwordVisible ? 'Ocultar senha' : 'Mostrar senha'}>
-                <Ionicons name={passwordVisible ? 'eye-off-outline' : 'eye-outline'} size={19} color="#6e8573" />
-              </Pressable>
-            </View>
-
-            {!!error && <Text style={styles.errorText}>{error}</Text>}
-
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={() => void submit()}
-              style={({ pressed }) => [styles.loginButton, busy && styles.actionDisabled, pressed && styles.pressed]}
-            >
-              {busy ? <ActivityIndicator color="#fff" /> : <Image source={ICONS.logo} resizeMode="contain" style={styles.loginButtonLogo} />}
-              <Text style={styles.loginButtonText}>{busy ? 'Sincronizando…' : 'Sincronizar com Comprove'}</Text>
-            </Pressable>
-            <Text style={styles.smallNote}>
-              {DEMO_MODE ? 'Ambiente de demonstração' : 'Somente cadastros de Motorista ou Ajudante têm acesso.'}
-            </Text>
-          </Animated.View>
-        </KeyboardAvoidingView>
-      </Modal>
-    </SafeAreaView>
-  )
 }
 
 function HomeScreen({ token, driverName, onLogout }: { token: string; driverName: string; onLogout: () => Promise<void> }) {
@@ -349,6 +167,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
   const [notice, setNotice] = useState('')
   const [updatedAt, setUpdatedAt] = useState<string | null>(null)
   const [settingsVisible, setSettingsVisible] = useState(false)
+  const [logoutRequested, setLogoutRequested] = useState(false)
   const [returnVisible, setReturnVisible] = useState(false)
   const [speedVisible, setSpeedVisible] = useState(false)
   const speedTruckX = useRef(new Animated.Value(-280)).current
@@ -429,14 +248,16 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
 
   useEffect(() => {
     void reload().then(async () => {
+      // O aviso de velocidade abre depois do primeiro carregamento, não no mesmo quadro em que o login sai da tela.
+      setSpeedVisible(true)
       const active = await getActivePackage(db)
       if (!active || new Date(active.expires_at) <= new Date()) await pullNow()
-    })
+    }).catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Não foi possível abrir os dados do turno.'))
   }, [db, pullNow, reload])
 
   useEffect(() => {
-    setSpeedVisible(true)
-  }, [])
+    if (logoutRequested && !settingsVisible) void onLogout()
+  }, [logoutRequested, settingsVisible, onLogout])
 
   // GPS como na página: a cada 5 min. Com "Sempre" o Android coleta com o app fechado; senão, enquanto está aberto.
   useEffect(() => {
@@ -1018,7 +839,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
         <StatementScreen statement={statement} busy={busy} notice={notice} demo={DEMO_MODE} onReload={() => void showStatement()} />
       )}
 
-      <Modal visible={settingsVisible} transparent animationType="fade" onRequestClose={() => setSettingsVisible(false)}>
+      <Modal visible={settingsVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setSettingsVisible(false)}>
         <ModalFrame title="Configurações" onClose={() => setSettingsVisible(false)}>
           <Text style={styles.cardMeta}>{DEMO_MODE ? 'Modo de demonstração · dados fictícios e locais' : 'Sessão do motorista'}</Text>
           <ActionButton label="Fechar" icon="close-outline" onPress={() => setSettingsVisible(false)} />
@@ -1027,13 +848,13 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
             icon="log-out-outline"
             onPress={() => Alert.alert('Sessão', 'Deseja sair do aplicativo?', [
               { text: 'Cancelar', style: 'cancel' },
-              { text: 'Sair', style: 'destructive', onPress: () => { setSettingsVisible(false); void onLogout() } },
+              { text: 'Sair', style: 'destructive', onPress: () => { setSettingsVisible(false); setLogoutRequested(true) } },
             ])}
           />
         </ModalFrame>
       </Modal>
 
-      <Modal visible={speedVisible} transparent animationType="fade" onRequestClose={() => setSpeedVisible(false)}>
+      <Modal visible={speedVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setSpeedVisible(false)}>
         <View style={styles.speedBackdrop}>
           <View style={styles.speedCard}>
             <View style={styles.speedHeader}>
@@ -1078,7 +899,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
         </View>
       </Modal>
 
-      <Modal visible={deliveryVisible} transparent animationType="fade" onRequestClose={() => setDeliveryVisible(false)}>
+      <Modal visible={deliveryVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setDeliveryVisible(false)}>
         <ModalFrame title="Confirmar entrega" onClose={() => setDeliveryVisible(false)}>
           <Text style={styles.cardTitle}>{selectedDelivery?.cliente ?? 'Cliente'}</Text>
           <Text style={styles.cardMeta}>Confira as quantidades recebidas e fotografe a entrega. A divergência será calculada em relação às saídas pendentes.</Text>
@@ -1135,7 +956,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
         </ModalFrame>
       </Modal>
 
-      <Modal visible={canhotoVisible} transparent animationType="fade" onRequestClose={resetCanhoto}>
+      <Modal visible={canhotoVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={resetCanhoto}>
         <ModalFrame title="Canhoto" onClose={resetCanhoto}>
           <Text style={styles.cardMeta}>Leia o código de barras ou o QR da nota, ou escolha o canhoto pelo código do cliente. Depois fotografe o canhoto assinado.</Text>
           <CanhotoScanner
@@ -1178,7 +999,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
         </ModalFrame>
       </Modal>
 
-      <Modal visible={!!storeReturnCustomerId} transparent animationType="fade" onRequestClose={() => setStoreReturnCustomerId(null)}>
+      <Modal visible={!!storeReturnCustomerId} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setStoreReturnCustomerId(null)}>
         <ModalFrame title="Confirme o retorno" onClose={() => setStoreReturnCustomerId(null)}>
           <Text style={styles.cardTitle}>{storeReturns.find((item) => item.cliente_id === storeReturnCustomerId)?.cliente ?? 'Cliente'}</Text>
           <Text style={styles.cardMeta}>Os números vêm do que a loja lançou. Corrija se contar diferente: a diferença vira divergência.</Text>
@@ -1200,7 +1021,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
         </ModalFrame>
       </Modal>
 
-      <Modal visible={returnVisible} transparent animationType="fade" onRequestClose={() => setReturnVisible(false)}>
+      <Modal visible={returnVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setReturnVisible(false)}>
         <ModalFrame title="Registrar retorno de caixas" onClose={() => setReturnVisible(false)}>
           <Floating3DImage source={ICONS.boxes} style={styles.modalArtwork} />
           <Text style={styles.cardMeta}>O retorno será salvo na fila do aparelho e enviado quando houver conexão. A localização é obrigatória.</Text>
@@ -1428,7 +1249,8 @@ function Floating3DImage({ source, style }: { source: ImageSourcePropType; style
 
 function ModalFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <View style={styles.modalBackdrop}>
+    // Edge-to-edge (Android 15+): o teclado não redimensiona a janela do Modal, então o popup recua sozinho.
+    <KeyboardAvoidingView behavior="padding" style={styles.modalBackdrop}>
       <Pressable accessibilityLabel="Fechar janela" onPress={onClose} style={styles.modalDismissArea} />
       <View style={styles.modalCard}>
         <View style={styles.modalHeader}>
@@ -1441,7 +1263,7 @@ function ModalFrame({ title, onClose, children }: { title: string; onClose: () =
           {children}
         </ScrollView>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   )
 }
 
@@ -1547,9 +1369,8 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 }
 
-const COLORS = { brand: '#30d158', brandDark: '#1a7a3a', mint: '#eef7ea', chip: '#e4f3de', line: '#dcebd5', ink: '#0f1f12', muted: '#788a76', white: '#ffffff' }
-
 const styles = StyleSheet.create({
+  ...sharedStyles,
   safe: { flex: 1, backgroundColor: COLORS.mint },
   center: { alignItems: 'center', justifyContent: 'center', gap: 12 },
   loginWrap: { flex: 1, justifyContent: 'center', padding: 22 },
@@ -1559,11 +1380,7 @@ const styles = StyleSheet.create({
   brandTitle: { textAlign: 'center', fontSize: 28, fontWeight: '800', color: COLORS.ink, letterSpacing: -0.6 },
   brandSubtitle: { textAlign: 'center', fontSize: 13, color: COLORS.muted, marginTop: 3, marginBottom: 23 },
   sectionTitle: { fontSize: 18, lineHeight: 24, fontWeight: '800', color: COLORS.ink, flex: 1 },
-  fieldLabel: { fontSize: 12, color: '#51654f', marginBottom: 7, fontWeight: '600' },
-  fieldGap: { marginTop: 14 },
   input: { height: 48, borderRadius: 13, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#f7fbf5', paddingHorizontal: 14, color: COLORS.ink, fontSize: 15 },
-  errorText: { color: '#b42318', marginTop: 10, fontSize: 13 },
-  smallNote: { color: COLORS.muted, fontSize: 11, lineHeight: 16, marginTop: 15, textAlign: 'center' },
   header: { height: 58, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headerBrand: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerTitle: { fontSize: 18, fontWeight: '800', color: COLORS.ink, lineHeight: 21 },
@@ -1601,7 +1418,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   actionButton: { minHeight: 44, borderRadius: 15, backgroundColor: COLORS.brand, paddingHorizontal: 14, marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   buttonArtwork: { width: 28, height: 28 },
-  actionDisabled: { opacity: 0.52 }, actionText: { color: COLORS.ink, fontSize: 12, fontWeight: '800' }, pressed: { opacity: 0.8, transform: [{ scale: 0.99 }] },
+  actionText: { color: COLORS.ink, fontSize: 12, fontWeight: '800' },
   emptyCard: { minHeight: 66, borderRadius: 18, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 9, padding: 13 },
   emptyText: { flexShrink: 1, color: COLORS.muted, textAlign: 'center', fontSize: 11, lineHeight: 16 },
   syncPanel: { marginTop: 12, padding: 13, borderRadius: 19, backgroundColor: COLORS.chip, flexDirection: 'row', alignItems: 'center', gap: 12 },
@@ -1629,24 +1446,7 @@ const styles = StyleSheet.create({
   quantityInput: { minWidth: 72, height: 40, borderRadius: 12, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, color: COLORS.ink, textAlign: 'center', fontSize: 16 },
   headerLogo: { width: 46, height: 46, marginLeft: -4 },
   welcomeLabel: { color: COLORS.brandDark, fontSize: 11, fontWeight: '800' },
-  loginSafe: { flex: 1, backgroundColor: '#f4f7ee' },
   loginScene: { flex: 1, paddingHorizontal: 18, overflow: 'hidden' },
-  loginScrollContent: { flexGrow: 1, paddingBottom: 18, alignItems: 'center' },
-  loginHero: { alignItems: 'center', justifyContent: 'center', marginHorizontal: -18, marginBottom: 14 },
-  loginSceneFrame: { flex: 1, width: '100%', overflow: 'hidden', backgroundColor: '#f4f7ee' },
-  loginWebView: { flex: 1, backgroundColor: 'transparent' },
-  loginSceneError: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
-  loginSceneErrorText: { color: '#5b6d5e', fontSize: 13, textAlign: 'center' },
-  loginScrollHint: { position: 'absolute', bottom: 14, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 22, backgroundColor: 'rgba(250,252,247,0.9)', borderWidth: 1, borderColor: 'rgba(34,72,40,0.12)' },
-  loginScrollHintText: { color: '#3d5242', fontSize: 12, fontWeight: '700' },
-  sheetBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(15,32,20,0.42)' },
-  sheetHost: { flex: 1, justifyContent: 'flex-end' },
-  sheet: { backgroundColor: '#fafcf7', borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 22, paddingTop: 10, paddingBottom: 28, borderWidth: 1, borderBottomWidth: 0, borderColor: 'rgba(34,72,40,0.12)', elevation: 24, shadowColor: '#0b2614', shadowOffset: { width: 0, height: -8 }, shadowOpacity: 0.18, shadowRadius: 24 },
-  sheetHandle: { alignSelf: 'center', width: 44, height: 5, borderRadius: 3, backgroundColor: '#cfdccf', marginBottom: 16 },
-  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 20 },
-  sheetLogo: { width: 46, height: 46 },
-  sheetTitle: { color: '#162419', fontSize: 21, fontWeight: '800', letterSpacing: -0.4 },
-  sheetSubtitle: { color: '#5b6d5e', fontSize: 13, lineHeight: 18, marginTop: 2 },
   loginTitle: { color: COLORS.ink, fontSize: 21, fontWeight: '900', textAlign: 'center' },
   loginSubtitle: { color: COLORS.muted, fontSize: 12, textAlign: 'center', marginTop: 3, marginBottom: 12 },
   routeOrb: { position: 'absolute', borderRadius: 999, borderWidth: 1, borderColor: '#63c67a55', backgroundColor: '#34c75910' },
@@ -1660,12 +1460,6 @@ const styles = StyleSheet.create({
   roleTabActive: { backgroundColor: '#2f7a49', elevation: 3, shadowColor: '#1c542e', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.18, shadowRadius: 4 },
   roleText: { color: '#788a76', fontSize: 10, fontWeight: '800' },
   roleTextActive: { color: '#fff' },
-  loginInputWrap: { height: 52, borderRadius: 16, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#fff', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 8 },
-  loginInputFocused: { borderColor: '#4f9a66', borderWidth: 2, backgroundColor: '#fbfdf9', shadowColor: '#4f9a66', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.12, shadowRadius: 5, elevation: 2 },
-  loginInput: { flex: 1, height: 50, color: COLORS.ink, fontSize: 16 },
-  loginButton: { height: 54, marginTop: 20, borderRadius: 27, backgroundColor: '#2f8d41', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, elevation: 5, shadowColor: '#17451f', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.24, shadowRadius: 7 },
-  loginButtonLogo: { width: 26, height: 26, backgroundColor: '#fff', borderRadius: 13 },
-  loginButtonText: { color: '#fff', fontSize: 15, fontWeight: '800' },
   speedBackdrop: { flex: 1, backgroundColor: 'rgba(4,17,11,0.7)', alignItems: 'center', justifyContent: 'center', padding: 18 },
   speedCard: { width: '100%', maxWidth: 390, minHeight: 430, borderRadius: 28, backgroundColor: '#f7faf6', padding: 14, elevation: 18, overflow: 'hidden', borderWidth: 1, borderColor: '#c9dccd', shadowColor: '#06160c', shadowOffset: { width: 0, height: 14 }, shadowOpacity: 0.3, shadowRadius: 22 },
   speedHeader: { minHeight: 66, borderRadius: 20, backgroundColor: '#edf5ee', flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 8, borderWidth: 1, borderColor: '#d7e6d9' },
