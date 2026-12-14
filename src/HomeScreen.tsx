@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ActivityIndicator, Alert, Animated, AppState, Easing, KeyboardAvoidingView, Modal, Platform,
+  ActivityIndicator, Alert, Animated, AppState, Easing, KeyboardAvoidingView,
   Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
-  useWindowDimensions,
   type ImageStyle, type StyleProp,
   type ImageSourcePropType,
   type ScrollViewInstance,
 } from 'react-native'
-import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite'
+import { useFocusEffect, useRouter } from 'expo-router'
+import { useSQLiteContext } from 'expo-sqlite'
 import { Directory, File, Paths } from 'expo-file-system'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
@@ -17,42 +17,31 @@ import * as Crypto from 'expo-crypto'
 import * as ImagePicker from 'expo-image-picker'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio'
-import { WebView } from 'react-native-webview'
-import { jwtDecode } from 'jwt-decode'
 import { ICONS } from './assets3d'
+import { Overlay } from './components/Overlay'
+import { COLORS, sharedStyles } from './theme'
 import { api, DEMO_MODE, type Statement } from './services/api'
 import { DEMO_PULL, DEMO_STATEMENT, DEMO_TOKEN } from './services/demo'
-import { clearToken, getDeviceId, getSavedToken, saveToken } from './services/device'
+import { getDeviceId } from './services/device'
 import { flushEventQueue, flushGpsQueue } from './services/sync'
 import { captureGpsNow, GPS_INTERVAL_MS, startGpsTracking, type GpsMode } from './services/gpsTracker'
 import { reasonMessage } from './services/messages'
-import { initializeDatabase, savePull, getAccounts, getActivePackage, getCachedStatement,
-  getEventState, getPickups, getReturnCustomers, getRouteEnd, getSignatures, addGpsPoint, saveStatement,
+import { savePull, getAccounts, getActivePackage, getCachedStatement,
+  getEventState, getPickups, getRouteEnd, getSignatures, addGpsPoint, saveStatement,
   enqueueEvent, hasPendingAction, applyLocalEvent, pendingDeliveryCustomers, pendingEventCount,
-  getDeliveriesWithoutBoxes, getStoreReturns, getDueLicenseNotice, DATABASE_NAME,
+  getDeliveriesWithoutBoxes, getStoreReturns,
   type QueuedFile, type SignatureRow } from './db/database'
 
 type Account = Awaited<ReturnType<typeof getAccounts>>[number]
 type Pickup = Awaited<ReturnType<typeof getPickups>>[number]
 type Signature = Awaited<ReturnType<typeof getSignatures>>[number]
 type Tab = 'turno' | 'extrato'
-// Os mesmos campos do popup de retorno da página motorista.
-type BoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco' | 'pregados'
 type DeliveryBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'outros' | 'isopor' | 'agua_de_coco'
 type StoreReturnBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco'
 type DeliveryGroup = { clienteId: string; cliente: string; rota: string | null; requiresStoreCode: boolean; expected: Record<DeliveryBoxType, number> }
 type QueuedAttachment = QueuedFile
 // Pull em segundo plano para o aparelho ter o turno e o extrato atualizados quando ficar sem sinal.
 const BACKGROUND_PULL_MS = 15 * 60 * 1000
-
-const BOX_TYPES: { id: BoxType; label: string }[] = [
-  { id: 'bandeja', label: 'Bandeja' },
-  { id: 'caixotao', label: 'Caixotão' },
-  { id: 'maloqueira', label: 'Caixa pq (maloqueira)' },
-  { id: 'isopor', label: 'Isopor' },
-  { id: 'agua_de_coco', label: 'Água de coco' },
-  { id: 'pregados', label: 'Pregados / descartáveis' },
-]
 
 const STORE_RETURN_BOX_TYPES: { id: StoreReturnBoxType; label: string }[] = [
   { id: 'bandeja', label: 'Bandeja' },
@@ -79,252 +68,12 @@ function readInvoiceKey(data: string) {
   return key ? { nota: key.slice(25, 34), cnpj: key.slice(6, 20) } : null
 }
 
-const ORBIT_SCENE_URI = Image.resolveAssetSource(require('./assets/orbit-delivery-scene.html'))?.uri
-
-export default function App() {
-  return (
-    <SQLiteProvider databaseName={DATABASE_NAME} onInit={initializeDatabase}>
-      <MotoristaApp />
-    </SQLiteProvider>
-  )
-}
-
-function MotoristaApp() {
+// Tela do turno ainda no formato antigo; as próximas fases a dividem em features e rotas.
+export function HomeScreen({ token, driverName, onLogout }: { token: string; driverName: string; onLogout: () => Promise<void> }) {
   const db = useSQLiteContext()
-  const [token, setToken] = useState<string | null>(null)
-  const [deviceId, setDeviceId] = useState('')
-  const [driverName, setDriverName] = useState('Hugo Reis')
-  const [booting, setBooting] = useState(true)
-
-  useEffect(() => {
-    let mounted = true
-    void Promise.all([getSavedToken(), getDeviceId()]).then(async ([saved, device]) => {
-      if (!mounted) return
-      let usableToken: string | null = null
-      if (saved) {
-        try {
-          const expiry = jwtDecode<{ exp?: number }>(saved).exp
-          if (expiry && expiry * 1000 > Date.now()) usableToken = saved
-          else await clearToken()
-        } catch { await clearToken() }
-      }
-      setToken(usableToken)
-      setDeviceId(device)
-      setBooting(false)
-    }).catch((error: unknown) => {
-      if (!mounted) return
-      setBooting(false)
-      Alert.alert('Inicialização', error instanceof Error ? error.message : 'Não foi possível iniciar o app.')
-    })
-    return () => { mounted = false }
-  }, [])
-
-  const onLogin = async (cpf: string, password: string) => {
-    const result = DEMO_MODE
-      ? { token: DEMO_TOKEN, nome: cpf.trim() || 'Motorista' }
-      : await api.login(cpf, password, deviceId)
-    if (!DEMO_MODE) await saveToken(result.token)
-    setDriverName(result.nome?.trim() || 'Motorista')
-    setToken(result.token)
-    return result.nome
-  }
-  const onLogout = async () => {
-    await clearToken()
-    setToken(null)
-  }
-
-  if (booting) return <LoadingScreen label="Preparando o armazenamento protegido…" />
-  if (!token) return <LoginScreen onLogin={onLogin} />
-  return <HomeScreen token={token} driverName={driverName} onLogout={onLogout} />
-}
-
-// CPF (11 dígitos) ou CNPJ (14), com a máscara de cada um.
-function formatDocument(value: string) {
-  const d = value.replace(/\D/g, '').slice(0, 14)
-  if (d.length <= 11) {
-    if (d.length <= 3) return d
-    if (d.length <= 6) return `${d.slice(0, 3)}.${d.slice(3)}`
-    if (d.length <= 9) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6)}`
-    return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`
-  }
-  return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`
-}
-
-function LoginScreen({ onLogin }: { onLogin: (document: string, password: string) => Promise<string> }) {
-  const { height: windowHeight } = useWindowDimensions()
-  const [documentText, setDocumentText] = useState('')
-  const [password, setPassword] = useState('')
-  const [passwordVisible, setPasswordVisible] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [sceneFailed, setSceneFailed] = useState(false)
-  const [focusedField, setFocusedField] = useState<'user' | 'password' | null>(null)
-  const [sheetOpen, setSheetOpen] = useState(false)
-  const sheetY = useRef(new Animated.Value(windowHeight)).current
-  const backdrop = useRef(new Animated.Value(0)).current
-  const scroll = useRef<ScrollViewInstance>(null)
-
-  const openSheet = () => {
-    if (sheetOpen) return
-    setSheetOpen(true)
-    Animated.parallel([
-      Animated.spring(sheetY, { toValue: 0, useNativeDriver: true, damping: 22, stiffness: 190, mass: 0.9 }),
-      Animated.timing(backdrop, { toValue: 1, duration: 260, useNativeDriver: true }),
-    ]).start()
-  }
-
-  const closeSheet = () => {
-    if (busy) return
-    Animated.parallel([
-      Animated.timing(sheetY, { toValue: windowHeight, duration: 240, easing: Easing.in(Easing.cubic), useNativeDriver: true }),
-      Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
-    ]).start(() => {
-      setSheetOpen(false)
-      scroll.current?.scrollTo({ y: 0, animated: true })
-    })
-  }
-
-  const digits = documentText.replace(/\D/g, '')
-  const submit = async () => {
-    setError('')
-    if (digits.length !== 11 && digits.length !== 14) return setError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos).')
-    if (!password) return setError('Informe sua senha do Comprove.')
-    setBusy(true)
-    try { await onLogin(digits, password) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível entrar.') }
-    finally { setBusy(false) }
-  }
-
-  return (
-    <SafeAreaView style={styles.loginSafe}>
-      <StatusBar style="dark" />
-      <ScrollView
-        ref={scroll}
-        style={{ flex: 1 }}
-        contentContainerStyle={styles.loginScrollContent}
-        showsVerticalScrollIndicator={false}
-        scrollEventThrottle={16}
-        onScroll={(event) => {
-          // rolar para baixo abre o login
-          if (event.nativeEvent.contentOffset.y > 40) openSheet()
-        }}
-        bounces
-      >
-        {/* A cena (orbit-delivery-scene.html) traz marca, chamada e o planeta; ocupa a primeira tela inteira. */}
-        <View style={[styles.loginHero, { height: Math.max(windowHeight - 24, 600) }]}>
-          <View style={styles.loginSceneFrame}>
-            {sceneFailed || !ORBIT_SCENE_URI ? (
-              <View style={styles.loginSceneError}>
-                <Ionicons name="cloud-offline-outline" size={28} color="#6e8573" />
-                <Text style={styles.loginSceneErrorText}>Não foi possível carregar a animação 3D.</Text>
-              </View>
-            ) : (
-              <WebView
-                source={{ uri: ORBIT_SCENE_URI }}
-                style={styles.loginWebView}
-                originWhitelist={['*']}
-                javaScriptEnabled
-                domStorageEnabled
-                scrollEnabled={false}
-                pointerEvents="none"
-                onError={(event) => {
-                  console.warn('Falha ao carregar a cena 3D do login:', event.nativeEvent.description)
-                  setSceneFailed(true)
-                }}
-              />
-            )}
-          </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Acessar com sua conta Comprove" onPress={openSheet} style={styles.loginScrollHint}>
-            <Ionicons name="chevron-up" size={18} color="#2f8d41" />
-            <Text style={styles.loginScrollHintText}>Deslize para acessar</Text>
-          </Pressable>
-        </View>
-        {/* espaço para o gesto de rolar existir */}
-        <View style={{ height: 120 }} />
-      </ScrollView>
-
-      <Modal visible={sheetOpen} transparent animationType="none" statusBarTranslucent onRequestClose={closeSheet}>
-        <Animated.View style={[styles.sheetBackdrop, { opacity: backdrop }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={closeSheet} accessibilityLabel="Fechar" />
-        </Animated.View>
-        <KeyboardAvoidingView style={styles.sheetHost} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} pointerEvents="box-none">
-          <Animated.View style={[styles.sheet, { transform: [{ translateY: sheetY }] }]}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetHeader}>
-              <Image source={ICONS.logo} resizeMode="contain" style={styles.sheetLogo} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.sheetTitle}>Entrar no Comprove</Text>
-                <Text style={styles.sheetSubtitle}>Use o mesmo CPF ou CNPJ e senha do seu cadastro no Comprove.</Text>
-              </View>
-            </View>
-
-            <Text style={styles.fieldLabel}>CPF ou CNPJ</Text>
-            <View style={[styles.loginInputWrap, focusedField === 'user' && styles.loginInputFocused]}>
-              <Ionicons name="person-outline" size={18} color={COLORS.brandDark} />
-              <TextInput
-                value={documentText}
-                onChangeText={(value) => setDocumentText(formatDocument(value))}
-                onFocus={() => setFocusedField('user')}
-                onBlur={() => setFocusedField(null)}
-                placeholder="000.000.000-00"
-                placeholderTextColor="#9aab9c"
-                keyboardType="number-pad"
-                autoCapitalize="none"
-                autoComplete="username"
-                textContentType="username"
-                returnKeyType="next"
-                style={styles.loginInput}
-              />
-            </View>
-
-            <Text style={[styles.fieldLabel, styles.fieldGap]}>Senha</Text>
-            <View style={[styles.loginInputWrap, focusedField === 'password' && styles.loginInputFocused]}>
-              <Ionicons name="lock-closed-outline" size={18} color={COLORS.brandDark} />
-              <TextInput
-                value={password}
-                onChangeText={setPassword}
-                onFocus={() => setFocusedField('password')}
-                onBlur={() => setFocusedField(null)}
-                placeholder="Sua senha do Comprove"
-                placeholderTextColor="#9aab9c"
-                secureTextEntry={!passwordVisible}
-                autoComplete="current-password"
-                textContentType="password"
-                returnKeyType="go"
-                style={styles.loginInput}
-                onSubmitEditing={() => void submit()}
-              />
-              <Pressable hitSlop={10} onPress={() => setPasswordVisible((v) => !v)} accessibilityLabel={passwordVisible ? 'Ocultar senha' : 'Mostrar senha'}>
-                <Ionicons name={passwordVisible ? 'eye-off-outline' : 'eye-outline'} size={19} color="#6e8573" />
-              </Pressable>
-            </View>
-
-            {!!error && <Text style={styles.errorText}>{error}</Text>}
-
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={() => void submit()}
-              style={({ pressed }) => [styles.loginButton, busy && styles.actionDisabled, pressed && styles.pressed]}
-            >
-              {busy ? <ActivityIndicator color="#fff" /> : <Image source={ICONS.logo} resizeMode="contain" style={styles.loginButtonLogo} />}
-              <Text style={styles.loginButtonText}>{busy ? 'Sincronizando…' : 'Sincronizar com Comprove'}</Text>
-            </Pressable>
-            <Text style={styles.smallNote}>
-              {DEMO_MODE ? 'Ambiente de demonstração' : 'Somente cadastros de Motorista ou Ajudante têm acesso.'}
-            </Text>
-          </Animated.View>
-        </KeyboardAvoidingView>
-      </Modal>
-    </SafeAreaView>
-  )
-}
-
-function HomeScreen({ token, driverName, onLogout }: { token: string; driverName: string; onLogout: () => Promise<void> }) {
-  const db = useSQLiteContext()
+  const router = useRouter()
   const [tab, setTab] = useState<Tab>('turno')
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [returnCustomers, setReturnCustomers] = useState<Awaited<ReturnType<typeof getReturnCustomers>>>([])
   const [pickups, setPickups] = useState<Pickup[]>([])
   const [signatures, setSignatures] = useState<Signature[]>([])
   const [deliveriesWithoutBoxes, setDeliveriesWithoutBoxes] = useState<Awaited<ReturnType<typeof getDeliveriesWithoutBoxes>>>([])
@@ -349,7 +98,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
   const [notice, setNotice] = useState('')
   const [updatedAt, setUpdatedAt] = useState<string | null>(null)
   const [settingsVisible, setSettingsVisible] = useState(false)
-  const [returnVisible, setReturnVisible] = useState(false)
+  const [logoutRequested, setLogoutRequested] = useState(false)
   const [speedVisible, setSpeedVisible] = useState(false)
   const speedTruckX = useRef(new Animated.Value(-280)).current
   const [canhotoVisible, setCanhotoVisible] = useState(false)
@@ -359,27 +108,20 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
   const [deliveryPhotoUri, setDeliveryPhotoUri] = useState<string | null>(null)
   const [deliveryCounts, setDeliveryCounts] = useState<Record<DeliveryBoxType, string>>(EMPTY_DELIVERY_COUNTS)
   const [deliveryNotes, setDeliveryNotes] = useState('')
-  const [returnBoxes, setReturnBoxes] = useState<Record<BoxType, string>>({
-    bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '', pregados: '',
-  })
-  const [returnCustomerId, setReturnCustomerId] = useState('')
-  const [returnCustomerSearch, setReturnCustomerSearch] = useState('')
-  const [returnNoPickupReason, setReturnNoPickupReason] = useState('')
   const turnScroll = useRef<ScrollViewInstance | null>(null)
   const canhotoSectionY = useRef(0)
   const statementSectionY = useRef(0)
 
   const reload = useCallback(async () => {
-    const [packageRow, accountRows, returnCustomerRows, pickupRows, signatureRows, routeEnd, cached, pendingCount, pendingDeliveryIdsNow, stamp,
+    const [packageRow, accountRows, pickupRows, signatureRows, routeEnd, cached, pendingCount, pendingDeliveryIdsNow, stamp,
       withoutBoxes, storeReturnRows] = await Promise.all([
-      getActivePackage(db), getAccounts(db), getReturnCustomers(db), getPickups(db), getSignatures(db), getRouteEnd(db), getCachedStatement(db),
+      getActivePackage(db), getAccounts(db), getPickups(db), getSignatures(db), getRouteEnd(db), getCachedStatement(db),
       pendingEventCount(db), pendingDeliveryCustomers(db), db.getFirstAsync<{ atualizado_em: string }>('SELECT atualizado_em FROM sync_estado WHERE id = 1'),
       getDeliveriesWithoutBoxes(db), getStoreReturns(db),
     ])
     setDeliveriesWithoutBoxes(withoutBoxes)
     setStoreReturns(storeReturnRows)
     setAccounts(accountRows)
-    setReturnCustomers(returnCustomerRows)
     setPickups(pickupRows)
     setSignatures(signatureRows)
     setRouteEndId(routeEnd?.bubble_id ?? null)
@@ -389,6 +131,11 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     setStatement(cached)
     setUpdatedAt(stamp?.atualizado_em ?? null)
   }, [db])
+
+  // Ao voltar de um formulário (outra rota), o turno relê o que foi gravado no aparelho.
+  useFocusEffect(useCallback(() => {
+    reload().catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Não foi possível atualizar o turno.'))
+  }, [reload]))
 
   const pullNow = useCallback(async (silent = false) => {
     lastPullAt.current = Date.now()
@@ -429,14 +176,16 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
 
   useEffect(() => {
     void reload().then(async () => {
+      // O aviso de velocidade abre depois do primeiro carregamento, não no mesmo quadro em que o login sai da tela.
+      setSpeedVisible(true)
       const active = await getActivePackage(db)
       if (!active || new Date(active.expires_at) <= new Date()) await pullNow()
-    })
+    }).catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Não foi possível abrir os dados do turno.'))
   }, [db, pullNow, reload])
 
   useEffect(() => {
-    setSpeedVisible(true)
-  }, [])
+    if (logoutRequested && !settingsVisible) void onLogout()
+  }, [logoutRequested, settingsVisible, onLogout])
 
   // GPS como na página: a cada 5 min. Com "Sempre" o Android coleta com o app fechado; senão, enquanto está aberto.
   useEffect(() => {
@@ -759,18 +508,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     else if (new File(attachment.localUri).exists) new File(attachment.localUri).delete()
   }
 
-  // A página marca o aviso de vencimento da carteira ao abrir o registro de retorno.
-  const openReturn = async () => {
-    const notice = await getDueLicenseNotice(db)
-    if (notice) {
-      const due = notice.data_de_validade ? new Date(notice.data_de_validade).toLocaleDateString('pt-BR') : 'em breve'
-      Alert.alert('Carteira de motorista', `Sua CNH vence em ${due}. Providencie a renovação.`, [{
-        text: 'Entendi',
-        onPress: () => void submitEvent('aviso_carteira_lido', { validade_carteira_id: notice.bubble_id, aviso: notice.aviso }, 'Aviso da carteira'),
-      }])
-    }
-    setReturnVisible(true)
-  }
+  const openReturn = () => router.push('/retorno')
 
   const closeRoute = async () => {
     if (!routeEndId) return
@@ -798,54 +536,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     } finally { setBusy(false) }
   }
 
-  const saveReturn = async () => {
-    if (!returnCustomerId) {
-      setNotice('Selecione o cliente do retorno.')
-      return
-    }
-    const quantities = Object.fromEntries(
-      BOX_TYPES.map(({ id }) => [id, Number.parseInt(returnBoxes[id], 10) || 0]),
-    ) as Record<BoxType, number>
-    const boxes = Object.fromEntries(Object.entries(quantities).filter(([, quantity]) => quantity > 0))
-    const noPickupReason = returnNoPickupReason.trim()
-    if (!Object.keys(boxes).length && !noPickupReason) {
-      setNotice('Informe ao menos uma quantidade ou o motivo de não coleta.')
-      return
-    }
-
-    setBusy(true)
-    try {
-      const permission = await Location.requestForegroundPermissionsAsync()
-      if (permission.status !== 'granted') throw new Error('A localização é necessária para registrar o retorno.')
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
-      setBusy(false)
-      const saved = await submitEvent('retorno_registrado', {
-        cliente_id: returnCustomerId,
-        caixas: boxes,
-        motivo_nao_coleta: noPickupReason,
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      }, 'Retorno')
-      if (saved) {
-        setReturnVisible(false)
-        setReturnBoxes(Object.fromEntries(BOX_TYPES.map(({ id }) => [id, ''])) as Record<BoxType, string>)
-        setReturnCustomerId('')
-        setReturnCustomerSearch('')
-        setReturnNoPickupReason('')
-      }
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Não foi possível obter a localização do retorno.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const packageIsExpired = useMemo(() => !packageExpiry || new Date(packageExpiry) <= new Date(), [packageExpiry])
-  const selectedReturnCustomer = returnCustomers.find((customer) => customer.cliente_id === returnCustomerId)
-  const filteredReturnCustomers = returnCustomers.filter((customer) => {
-    const query = returnCustomerSearch.trim().toLocaleLowerCase('pt-BR')
-    return !query || `${customer.nome ?? ''} ${customer.codigo ?? ''}`.toLocaleLowerCase('pt-BR').includes(query)
-  }).slice(0, 80)
   const selectedDelivery = deliveryGroups.find((group) => group.clienteId === deliveryCustomerId)
   const pendingDeliverySet = useMemo(() => new Set(pendingDeliveryIds), [pendingDeliveryIds])
 
@@ -882,7 +573,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
       {tab === 'turno' ? (
         <ScrollView ref={turnScroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Pressable
-            onPress={() => void openReturn()}
+            onPress={openReturn}
             style={({ pressed }) => [styles.hero, pressed && styles.pressed]}
           >
             <View style={styles.heroTextWrap}>
@@ -1018,7 +709,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
         <StatementScreen statement={statement} busy={busy} notice={notice} demo={DEMO_MODE} onReload={() => void showStatement()} />
       )}
 
-      <Modal visible={settingsVisible} transparent animationType="fade" onRequestClose={() => setSettingsVisible(false)}>
+      <Overlay visible={settingsVisible} onRequestClose={() => setSettingsVisible(false)}>
         <ModalFrame title="Configurações" onClose={() => setSettingsVisible(false)}>
           <Text style={styles.cardMeta}>{DEMO_MODE ? 'Modo de demonstração · dados fictícios e locais' : 'Sessão do motorista'}</Text>
           <ActionButton label="Fechar" icon="close-outline" onPress={() => setSettingsVisible(false)} />
@@ -1027,13 +718,13 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
             icon="log-out-outline"
             onPress={() => Alert.alert('Sessão', 'Deseja sair do aplicativo?', [
               { text: 'Cancelar', style: 'cancel' },
-              { text: 'Sair', style: 'destructive', onPress: () => { setSettingsVisible(false); void onLogout() } },
+              { text: 'Sair', style: 'destructive', onPress: () => { setSettingsVisible(false); setLogoutRequested(true) } },
             ])}
           />
         </ModalFrame>
-      </Modal>
+      </Overlay>
 
-      <Modal visible={speedVisible} transparent animationType="fade" onRequestClose={() => setSpeedVisible(false)}>
+      <Overlay visible={speedVisible} onRequestClose={() => setSpeedVisible(false)}>
         <View style={styles.speedBackdrop}>
           <View style={styles.speedCard}>
             <View style={styles.speedHeader}>
@@ -1076,9 +767,9 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
             </Pressable>
           </View>
         </View>
-      </Modal>
+      </Overlay>
 
-      <Modal visible={deliveryVisible} transparent animationType="fade" onRequestClose={() => setDeliveryVisible(false)}>
+      <Overlay visible={deliveryVisible} onRequestClose={() => setDeliveryVisible(false)}>
         <ModalFrame title="Confirmar entrega" onClose={() => setDeliveryVisible(false)}>
           <Text style={styles.cardTitle}>{selectedDelivery?.cliente ?? 'Cliente'}</Text>
           <Text style={styles.cardMeta}>Confira as quantidades recebidas e fotografe a entrega. A divergência será calculada em relação às saídas pendentes.</Text>
@@ -1133,9 +824,9 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
           <ActionButton label="Registrar entrega" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || !deliveryPhotoUri || packageIsExpired} onPress={() => void saveDelivery()} />
           {packageIsExpired && <Text style={styles.cardMeta}>Atualize o turno antes de confirmar a entrega.</Text>}
         </ModalFrame>
-      </Modal>
+      </Overlay>
 
-      <Modal visible={canhotoVisible} transparent animationType="fade" onRequestClose={resetCanhoto}>
+      <Overlay visible={canhotoVisible} onRequestClose={resetCanhoto}>
         <ModalFrame title="Canhoto" onClose={resetCanhoto}>
           <Text style={styles.cardMeta}>Leia o código de barras ou o QR da nota, ou escolha o canhoto pelo código do cliente. Depois fotografe o canhoto assinado.</Text>
           <CanhotoScanner
@@ -1176,9 +867,9 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
             onPress={() => void saveCanhoto()}
           />
         </ModalFrame>
-      </Modal>
+      </Overlay>
 
-      <Modal visible={!!storeReturnCustomerId} transparent animationType="fade" onRequestClose={() => setStoreReturnCustomerId(null)}>
+      <Overlay visible={!!storeReturnCustomerId} onRequestClose={() => setStoreReturnCustomerId(null)}>
         <ModalFrame title="Confirme o retorno" onClose={() => setStoreReturnCustomerId(null)}>
           <Text style={styles.cardTitle}>{storeReturns.find((item) => item.cliente_id === storeReturnCustomerId)?.cliente ?? 'Cliente'}</Text>
           <Text style={styles.cardMeta}>Os números vêm do que a loja lançou. Corrija se contar diferente: a diferença vira divergência.</Text>
@@ -1198,74 +889,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
           ))}
           <ActionButton label="Concluir" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || packageIsExpired} onPress={() => void saveStoreReturn()} />
         </ModalFrame>
-      </Modal>
-
-      <Modal visible={returnVisible} transparent animationType="fade" onRequestClose={() => setReturnVisible(false)}>
-        <ModalFrame title="Registrar retorno de caixas" onClose={() => setReturnVisible(false)}>
-          <Floating3DImage source={ICONS.boxes} style={styles.modalArtwork} />
-          <Text style={styles.cardMeta}>O retorno será salvo na fila do aparelho e enviado quando houver conexão. A localização é obrigatória.</Text>
-          <Text style={styles.fieldLabel}>Cliente</Text>
-          <TextInput
-            accessibilityLabel="Buscar cliente para retorno"
-            value={returnCustomerSearch}
-            onChangeText={(value) => { setReturnCustomerSearch(value); setReturnCustomerId('') }}
-            placeholder="Buscar por nome ou código"
-            style={styles.input}
-          />
-          {selectedReturnCustomer ? (
-            <Pressable onPress={() => setReturnCustomerId('')} style={[styles.returnCustomerOption, styles.returnCustomerSelected]}>
-              <Ionicons name="checkmark-circle" size={19} color={COLORS.brandDark} />
-              <View style={styles.flex}>
-                <Text style={styles.cardTitle}>{selectedReturnCustomer.nome ?? 'Cliente sem nome'}</Text>
-                {!!selectedReturnCustomer.codigo && <Text style={styles.cardMeta}>{selectedReturnCustomer.codigo}</Text>}
-              </View>
-              <Text style={styles.returnChange}>Alterar</Text>
-            </Pressable>
-          ) : returnCustomers.length === 0 ? (
-            <Text style={styles.cardMeta}>Nenhum cliente de retorno no pacote. Atualize o turno quando estiver conectado.</Text>
-          ) : (
-            <View style={styles.returnCustomerList}>
-              {filteredReturnCustomers.map((customer) => (
-                <Pressable key={customer.cliente_id} onPress={() => { setReturnCustomerId(customer.cliente_id); setReturnCustomerSearch(customer.nome ?? customer.codigo ?? '') }} style={styles.returnCustomerOption}>
-                  <Ionicons name="business-outline" size={18} color={COLORS.brandDark} />
-                  <View style={styles.flex}>
-                    <Text style={styles.cardTitle}>{customer.nome ?? 'Cliente sem nome'}</Text>
-                    {!!customer.codigo && <Text style={styles.cardMeta}>{customer.codigo}</Text>}
-                  </View>
-                </Pressable>
-              ))}
-              {filteredReturnCustomers.length === 0 && <Text style={styles.cardMeta}>Nenhum cliente corresponde à busca.</Text>}
-              {filteredReturnCustomers.length === 80 && <Text style={styles.cardMeta}>Refine a busca para ver outros clientes.</Text>}
-            </View>
-          )}
-          <Text style={[styles.fieldLabel, styles.fieldGap]}>Quantidades</Text>
-          {BOX_TYPES.map(({ id, label }) => (
-            <View key={id} style={styles.quantityRow}>
-              <Text style={styles.cardTitle}>{label}</Text>
-              <TextInput
-                accessibilityLabel={`Quantidade de ${label}`}
-                value={returnBoxes[id]}
-                onChangeText={(value) => setReturnBoxes((current) => ({ ...current, [id]: value.replace(/[^0-9]/g, '').slice(0, 6) }))}
-                keyboardType="number-pad"
-                maxLength={6}
-                placeholder="0"
-                style={styles.quantityInput}
-              />
-            </View>
-          ))}
-          <Text style={[styles.fieldLabel, styles.fieldGap]}>Motivo de não coleta (se aplicável)</Text>
-          <TextInput
-            accessibilityLabel="Motivo de não coleta"
-            value={returnNoPickupReason}
-            onChangeText={setReturnNoPickupReason}
-            placeholder="Informe o motivo quando não houver caixas"
-            multiline
-            style={[styles.input, styles.returnReasonInput]}
-          />
-          <ActionButton label="Registrar retorno" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || !returnCustomerId || packageIsExpired} onPress={() => void saveReturn()} />
-          {packageIsExpired && <Text style={styles.cardMeta}>Atualize o turno antes de registrar um retorno.</Text>}
-        </ModalFrame>
-      </Modal>
+      </Overlay>
     </SafeAreaView>
   )
 }
@@ -1370,10 +994,6 @@ function CanhotoScanner({ photo, onPhoto, onScanned }: { photo: string | null; o
   )
 }
 
-function LoadingScreen({ label }: { label: string }) {
-  return <SafeAreaView style={[styles.safe, styles.center]}><StatusBar style="dark" /><ActivityIndicator size="large" color={COLORS.brandDark} /><Text style={styles.cardMeta}>{label}</Text></SafeAreaView>
-}
-
 function Card({ children, style }: { children: ReactNode; style?: object }) {
   return <View style={[styles.card, style]}>{children}</View>
 }
@@ -1428,7 +1048,8 @@ function Floating3DImage({ source, style }: { source: ImageSourcePropType; style
 
 function ModalFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    <View style={styles.modalBackdrop}>
+    // Edge-to-edge (Android 15+): o teclado não redimensiona a janela, então o popup recua sozinho.
+    <KeyboardAvoidingView behavior="padding" style={styles.modalBackdrop}>
       <Pressable accessibilityLabel="Fechar janela" onPress={onClose} style={styles.modalDismissArea} />
       <View style={styles.modalCard}>
         <View style={styles.modalHeader}>
@@ -1441,7 +1062,7 @@ function ModalFrame({ title, onClose, children }: { title: string; onClose: () =
           {children}
         </ScrollView>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   )
 }
 
@@ -1547,9 +1168,8 @@ function formatDate(value: string) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 }
 
-const COLORS = { brand: '#30d158', brandDark: '#1a7a3a', mint: '#eef7ea', chip: '#e4f3de', line: '#dcebd5', ink: '#0f1f12', muted: '#788a76', white: '#ffffff' }
-
 const styles = StyleSheet.create({
+  ...sharedStyles,
   safe: { flex: 1, backgroundColor: COLORS.mint },
   center: { alignItems: 'center', justifyContent: 'center', gap: 12 },
   loginWrap: { flex: 1, justifyContent: 'center', padding: 22 },
@@ -1559,11 +1179,7 @@ const styles = StyleSheet.create({
   brandTitle: { textAlign: 'center', fontSize: 28, fontWeight: '800', color: COLORS.ink, letterSpacing: -0.6 },
   brandSubtitle: { textAlign: 'center', fontSize: 13, color: COLORS.muted, marginTop: 3, marginBottom: 23 },
   sectionTitle: { fontSize: 18, lineHeight: 24, fontWeight: '800', color: COLORS.ink, flex: 1 },
-  fieldLabel: { fontSize: 12, color: '#51654f', marginBottom: 7, fontWeight: '600' },
-  fieldGap: { marginTop: 14 },
   input: { height: 48, borderRadius: 13, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#f7fbf5', paddingHorizontal: 14, color: COLORS.ink, fontSize: 15 },
-  errorText: { color: '#b42318', marginTop: 10, fontSize: 13 },
-  smallNote: { color: COLORS.muted, fontSize: 11, lineHeight: 16, marginTop: 15, textAlign: 'center' },
   header: { height: 58, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headerBrand: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   headerTitle: { fontSize: 18, fontWeight: '800', color: COLORS.ink, lineHeight: 21 },
@@ -1601,7 +1217,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   actionButton: { minHeight: 44, borderRadius: 15, backgroundColor: COLORS.brand, paddingHorizontal: 14, marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   buttonArtwork: { width: 28, height: 28 },
-  actionDisabled: { opacity: 0.52 }, actionText: { color: COLORS.ink, fontSize: 12, fontWeight: '800' }, pressed: { opacity: 0.8, transform: [{ scale: 0.99 }] },
+  actionText: { color: COLORS.ink, fontSize: 12, fontWeight: '800' },
   emptyCard: { minHeight: 66, borderRadius: 18, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 9, padding: 13 },
   emptyText: { flexShrink: 1, color: COLORS.muted, textAlign: 'center', fontSize: 11, lineHeight: 16 },
   syncPanel: { marginTop: 12, padding: 13, borderRadius: 19, backgroundColor: COLORS.chip, flexDirection: 'row', alignItems: 'center', gap: 12 },
@@ -1617,11 +1233,8 @@ const styles = StyleSheet.create({
   modalHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 },
   modalContent: { flexShrink: 1 },
   modalClose: { width: 36, height: 36, borderRadius: 18, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' },
-  modalArtwork: { width: 92, height: 82, alignSelf: 'center', marginVertical: 4 },
-  returnCustomerList: { maxHeight: 210, marginTop: 6, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, paddingHorizontal: 10 },
   returnCustomerOption: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line, paddingVertical: 7 },
   returnCustomerSelected: { marginTop: 7, paddingHorizontal: 10, borderRadius: 13, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white },
-  returnChange: { color: COLORS.brandDark, fontSize: 11, fontWeight: '800' },
   returnReasonInput: { height: 76, paddingTop: 12, textAlignVertical: 'top' },
   deliveryPhotoPlaceholder: { height: 132, borderRadius: 16, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center', gap: 7 },
   deliveryPhotoPreview: { width: '100%', height: 190, borderRadius: 16, marginBottom: 4, backgroundColor: COLORS.white },
@@ -1629,24 +1242,7 @@ const styles = StyleSheet.create({
   quantityInput: { minWidth: 72, height: 40, borderRadius: 12, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, color: COLORS.ink, textAlign: 'center', fontSize: 16 },
   headerLogo: { width: 46, height: 46, marginLeft: -4 },
   welcomeLabel: { color: COLORS.brandDark, fontSize: 11, fontWeight: '800' },
-  loginSafe: { flex: 1, backgroundColor: '#f4f7ee' },
   loginScene: { flex: 1, paddingHorizontal: 18, overflow: 'hidden' },
-  loginScrollContent: { flexGrow: 1, paddingBottom: 18, alignItems: 'center' },
-  loginHero: { alignItems: 'center', justifyContent: 'center', marginHorizontal: -18, marginBottom: 14 },
-  loginSceneFrame: { flex: 1, width: '100%', overflow: 'hidden', backgroundColor: '#f4f7ee' },
-  loginWebView: { flex: 1, backgroundColor: 'transparent' },
-  loginSceneError: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
-  loginSceneErrorText: { color: '#5b6d5e', fontSize: 13, textAlign: 'center' },
-  loginScrollHint: { position: 'absolute', bottom: 14, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 22, backgroundColor: 'rgba(250,252,247,0.9)', borderWidth: 1, borderColor: 'rgba(34,72,40,0.12)' },
-  loginScrollHintText: { color: '#3d5242', fontSize: 12, fontWeight: '700' },
-  sheetBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(15,32,20,0.42)' },
-  sheetHost: { flex: 1, justifyContent: 'flex-end' },
-  sheet: { backgroundColor: '#fafcf7', borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 22, paddingTop: 10, paddingBottom: 28, borderWidth: 1, borderBottomWidth: 0, borderColor: 'rgba(34,72,40,0.12)', elevation: 24, shadowColor: '#0b2614', shadowOffset: { width: 0, height: -8 }, shadowOpacity: 0.18, shadowRadius: 24 },
-  sheetHandle: { alignSelf: 'center', width: 44, height: 5, borderRadius: 3, backgroundColor: '#cfdccf', marginBottom: 16 },
-  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 20 },
-  sheetLogo: { width: 46, height: 46 },
-  sheetTitle: { color: '#162419', fontSize: 21, fontWeight: '800', letterSpacing: -0.4 },
-  sheetSubtitle: { color: '#5b6d5e', fontSize: 13, lineHeight: 18, marginTop: 2 },
   loginTitle: { color: COLORS.ink, fontSize: 21, fontWeight: '900', textAlign: 'center' },
   loginSubtitle: { color: COLORS.muted, fontSize: 12, textAlign: 'center', marginTop: 3, marginBottom: 12 },
   routeOrb: { position: 'absolute', borderRadius: 999, borderWidth: 1, borderColor: '#63c67a55', backgroundColor: '#34c75910' },
@@ -1660,12 +1256,6 @@ const styles = StyleSheet.create({
   roleTabActive: { backgroundColor: '#2f7a49', elevation: 3, shadowColor: '#1c542e', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.18, shadowRadius: 4 },
   roleText: { color: '#788a76', fontSize: 10, fontWeight: '800' },
   roleTextActive: { color: '#fff' },
-  loginInputWrap: { height: 52, borderRadius: 16, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#fff', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 8 },
-  loginInputFocused: { borderColor: '#4f9a66', borderWidth: 2, backgroundColor: '#fbfdf9', shadowColor: '#4f9a66', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.12, shadowRadius: 5, elevation: 2 },
-  loginInput: { flex: 1, height: 50, color: COLORS.ink, fontSize: 16 },
-  loginButton: { height: 54, marginTop: 20, borderRadius: 27, backgroundColor: '#2f8d41', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, elevation: 5, shadowColor: '#17451f', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.24, shadowRadius: 7 },
-  loginButtonLogo: { width: 26, height: 26, backgroundColor: '#fff', borderRadius: 13 },
-  loginButtonText: { color: '#fff', fontSize: 15, fontWeight: '800' },
   speedBackdrop: { flex: 1, backgroundColor: 'rgba(4,17,11,0.7)', alignItems: 'center', justifyContent: 'center', padding: 18 },
   speedCard: { width: '100%', maxWidth: 390, minHeight: 430, borderRadius: 28, backgroundColor: '#f7faf6', padding: 14, elevation: 18, overflow: 'hidden', borderWidth: 1, borderColor: '#c9dccd', shadowColor: '#06160c', shadowOffset: { width: 0, height: 14 }, shadowOpacity: 0.3, shadowRadius: 22 },
   speedHeader: { minHeight: 66, borderRadius: 20, backgroundColor: '#edf5ee', flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 8, borderWidth: 1, borderColor: '#d7e6d9' },

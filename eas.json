@@ -3,6 +3,10 @@
   "build": {
     "development": { "developmentClient": true, "distribution": "internal" },
     "preview": { "distribution": "internal", "android": { "buildType": "apk" } },
+    "beta-lan": {
+      "extends": "preview",
+      "env": { "EXPO_PUBLIC_API_URL": "http://192.168.50.77:5197", "EXPO_PUBLIC_ACCESS": "matriz" }
+    },
     "production": { "autoIncrement": true, "android": { "buildType": "app-bundle" } }
   }
 }
