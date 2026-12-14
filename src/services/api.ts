@@ -60,10 +60,11 @@ async function request<T>(path: string, options: RequestInit = {}, token?: strin
 }
 
 export const api = {
-  login: (cpf: string, senha: string, deviceId: string) =>
+  // documento: CPF ou CNPJ. "cpf" segue junto para a API publicada antes do login por CNPJ.
+  login: (documento: string, senha: string, deviceId: string) =>
     request<LoginResponse>('/v1/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ cpf, senha, aparelho_id: deviceId }),
+      body: JSON.stringify({ documento, cpf: documento, senha, aparelho_id: deviceId }),
     }),
 
   pull: (token: string) => request<PullResponse>('/v1/sync/pull', {}, token),

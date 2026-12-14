@@ -11,13 +11,15 @@ App Android/iOS React Native com Expo. A proposta visual mobile do protótipo fo
 
 Para conectar ao backend, configure `EXPO_PUBLIC_API_URL` no ambiente antes de iniciar o Expo. Use `http://10.0.2.2:5199` no emulador Android ou o IP da máquina/URL HTTPS no aparelho físico. O modo de demonstração é restrito a builds de desenvolvimento sem essa URL; qualquer CPF e senha não vazios entram com dados fictícios, e as ações ficam somente no SQLite do aparelho.
 
-As ilustrações 3D locais (caixas, caminhão, localização e prancheta) usam animações nativas do React Native e controles de toque. No modo de demonstração, o lançamento de retorno, check-in/saída e demais registros são locais; ações cujo endpoint ainda não existe apenas informam essa limitação, sem simular envio ao servidor.
+As ilustrações 3D locais (caixas, caminhão, localização e prancheta) usam animações nativas do React Native e controles de toque. O lançamento de retorno coleta cliente, quantidades, motivo de não coleta e localização; cria um evento `retorno_registrado` na fila SQLite e tenta sincronizá-lo quando há API configurada. No modo de demonstração, o evento fica local e é identificado como não enviado.
 
 ## Integração implementada
 
 - Login `POST /v1/auth/login`; token e ID do aparelho ficam no SecureStore.
 - Pull `GET /v1/sync/pull`; os dados e o pacote assinado são persistidos no SQLite segundo `docs/der/schema-sqlite.sql`.
 - Push `POST /v1/sync/push`; UUID e sequência são gravados primeiro em `evento_pendente`. A fila envia um evento por vez e só marca como aceito/repetido após resposta da API. Recusas mantêm o motivo para apresentação.
+- Retorno novo (`retorno_registrado`): seleção de cliente do pacote offline, caixas retornáveis, motivo opcional de não coleta e coordenadas GPS; segue a fila idempotente de eventos.
+- Entrega (`entrega_confirmada`): saídas agrupadas por cliente, contagem recebida comparada com a esperada, observações, coordenadas e foto anexada. O arquivo fica persistido com UUID, hash e URL remota para reenvio idempotente.
 - GPS: coordenadas são persistidas em `ponto_gps`, agrupadas em lote com `lote_id` antes do envio e reenviadas com o mesmo ID após falha.
 - Extrato `GET /v1/extrato`, com cópia local para leitura quando estiver sem conexão.
 
@@ -25,9 +27,10 @@ O schema relacional SQLite original é reaproveitado. SQLCipher recebe uma chave
 
 ## Limites do backend atual
 
-- A tela não afirma que criou um novo movimento de retorno `E`; essa criação depende da regra B1. A confirmação de retorno de uma conta já existente usa `retorno_caixa`.
+- A confirmação de retorno de uma conta já existente usa `retorno_caixa`, separada do evento de criação `retorno_registrado`.
+- As rotas do APK ainda não estão publicadas no túnel de teste; a sincronização real deste evento depende dessa publicação.
 - Check-in/check-out aguardam o evento B5.
-- Captura de foto e fluxo completo de leitor de canhoto aguardam o mapeamento B7. A confirmação simples `canhoto_entregue` continua disponível para registros no pacote.
+- O app ainda não envia a foto capturada no leitor de canhoto; só a confirmação simples `canhoto_entregue` está disponível para registros no pacote.
 - O endpoint GPS ainda não recebe a placa (B6).
-- A confirmação de entrega usa o contrato atual. `Alteração`, confirmação da loja e `Check` continuam pendentes em B3.
+- A confirmação da loja e o campo `Check` ainda não fazem parte da entrega B3.
 - A sincronização em segundo plano não foi adicionada; o motorista pode iniciar a sincronização manualmente. Não há worker do servidor lendo o SQLite do aparelho.
