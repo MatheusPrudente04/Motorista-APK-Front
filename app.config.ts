@@ -20,6 +20,7 @@ const config: ExpoConfig = {
   },
   ios: { bundleIdentifier: 'br.com.comprover.motorista', supportsTablet: false },
   plugins: [
+    'expo-router',
     'expo-font',
     'expo-camera',
     'expo-image-picker',

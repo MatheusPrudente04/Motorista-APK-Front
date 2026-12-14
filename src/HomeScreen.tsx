@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ActivityIndicator, Alert, Animated, AppState, Easing, KeyboardAvoidingView, Modal,
+  ActivityIndicator, Alert, Animated, AppState, Easing, KeyboardAvoidingView,
   Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
   type ImageStyle, type StyleProp,
   type ImageSourcePropType,
   type ScrollViewInstance,
 } from 'react-native'
-import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite'
+import { useFocusEffect, useRouter } from 'expo-router'
+import { useSQLiteContext } from 'expo-sqlite'
 import { Directory, File, Paths } from 'expo-file-system'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
@@ -16,43 +17,31 @@ import * as Crypto from 'expo-crypto'
 import * as ImagePicker from 'expo-image-picker'
 import { CameraView, useCameraPermissions } from 'expo-camera'
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio'
-import { jwtDecode } from 'jwt-decode'
 import { ICONS } from './assets3d'
-import { LoginScreen, type LoginResult } from './screens/LoginScreen'
+import { Overlay } from './components/Overlay'
 import { COLORS, sharedStyles } from './theme'
 import { api, DEMO_MODE, type Statement } from './services/api'
 import { DEMO_PULL, DEMO_STATEMENT, DEMO_TOKEN } from './services/demo'
-import { clearToken, getDeviceId, getSavedToken, saveToken } from './services/device'
+import { getDeviceId } from './services/device'
 import { flushEventQueue, flushGpsQueue } from './services/sync'
 import { captureGpsNow, GPS_INTERVAL_MS, startGpsTracking, type GpsMode } from './services/gpsTracker'
 import { reasonMessage } from './services/messages'
-import { initializeDatabase, savePull, getAccounts, getActivePackage, getCachedStatement,
-  getEventState, getPickups, getReturnCustomers, getRouteEnd, getSignatures, addGpsPoint, saveStatement,
+import { savePull, getAccounts, getActivePackage, getCachedStatement,
+  getEventState, getPickups, getRouteEnd, getSignatures, addGpsPoint, saveStatement,
   enqueueEvent, hasPendingAction, applyLocalEvent, pendingDeliveryCustomers, pendingEventCount,
-  getDeliveriesWithoutBoxes, getStoreReturns, getDueLicenseNotice, DATABASE_NAME,
+  getDeliveriesWithoutBoxes, getStoreReturns,
   type QueuedFile, type SignatureRow } from './db/database'
 
 type Account = Awaited<ReturnType<typeof getAccounts>>[number]
 type Pickup = Awaited<ReturnType<typeof getPickups>>[number]
 type Signature = Awaited<ReturnType<typeof getSignatures>>[number]
 type Tab = 'turno' | 'extrato'
-// Os mesmos campos do popup de retorno da página motorista.
-type BoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco' | 'pregados'
 type DeliveryBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'outros' | 'isopor' | 'agua_de_coco'
 type StoreReturnBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco'
 type DeliveryGroup = { clienteId: string; cliente: string; rota: string | null; requiresStoreCode: boolean; expected: Record<DeliveryBoxType, number> }
 type QueuedAttachment = QueuedFile
 // Pull em segundo plano para o aparelho ter o turno e o extrato atualizados quando ficar sem sinal.
 const BACKGROUND_PULL_MS = 15 * 60 * 1000
-
-const BOX_TYPES: { id: BoxType; label: string }[] = [
-  { id: 'bandeja', label: 'Bandeja' },
-  { id: 'caixotao', label: 'Caixotão' },
-  { id: 'maloqueira', label: 'Caixa pq (maloqueira)' },
-  { id: 'isopor', label: 'Isopor' },
-  { id: 'agua_de_coco', label: 'Água de coco' },
-  { id: 'pregados', label: 'Pregados / descartáveis' },
-]
 
 const STORE_RETURN_BOX_TYPES: { id: StoreReturnBoxType; label: string }[] = [
   { id: 'bandeja', label: 'Bandeja' },
@@ -79,70 +68,12 @@ function readInvoiceKey(data: string) {
   return key ? { nota: key.slice(25, 34), cnpj: key.slice(6, 20) } : null
 }
 
-export default function App() {
-  return (
-    <SQLiteProvider databaseName={DATABASE_NAME} onInit={initializeDatabase}>
-      <MotoristaApp />
-    </SQLiteProvider>
-  )
-}
-
-function MotoristaApp() {
+// Tela do turno ainda no formato antigo; as próximas fases a dividem em features e rotas.
+export function HomeScreen({ token, driverName, onLogout }: { token: string; driverName: string; onLogout: () => Promise<void> }) {
   const db = useSQLiteContext()
-  const [token, setToken] = useState<string | null>(null)
-  const [deviceId, setDeviceId] = useState('')
-  const [driverName, setDriverName] = useState('Hugo Reis')
-  const [booting, setBooting] = useState(true)
-
-  useEffect(() => {
-    let mounted = true
-    void Promise.all([getSavedToken(), getDeviceId()]).then(async ([saved, device]) => {
-      if (!mounted) return
-      let usableToken: string | null = null
-      if (saved) {
-        try {
-          const expiry = jwtDecode<{ exp?: number }>(saved).exp
-          if (expiry && expiry * 1000 > Date.now()) usableToken = saved
-          else await clearToken()
-        } catch { await clearToken() }
-      }
-      setToken(usableToken)
-      setDeviceId(device)
-      setBooting(false)
-    }).catch((error: unknown) => {
-      if (!mounted) return
-      setBooting(false)
-      Alert.alert('Inicialização', error instanceof Error ? error.message : 'Não foi possível iniciar o app.')
-    })
-    return () => { mounted = false }
-  }, [])
-
-  const onLogin = async (cpf: string, password: string): Promise<LoginResult> => {
-    const result = DEMO_MODE
-      ? { token: DEMO_TOKEN, nome: cpf.trim() || 'Motorista' }
-      : await api.login(cpf, password, deviceId)
-    if (!DEMO_MODE) await saveToken(result.token)
-    return result
-  }
-  const onAuthenticated = useCallback((result: LoginResult) => {
-    setDriverName(result.nome?.trim() || 'Motorista')
-    setToken(result.token)
-  }, [])
-  const onLogout = useCallback(async () => {
-    await clearToken()
-    setToken(null)
-  }, [])
-
-  if (booting) return <LoadingScreen label="Preparando o armazenamento protegido…" />
-  if (!token) return <LoginScreen onLogin={onLogin} onAuthenticated={onAuthenticated} />
-  return <HomeScreen token={token} driverName={driverName} onLogout={onLogout} />
-}
-
-function HomeScreen({ token, driverName, onLogout }: { token: string; driverName: string; onLogout: () => Promise<void> }) {
-  const db = useSQLiteContext()
+  const router = useRouter()
   const [tab, setTab] = useState<Tab>('turno')
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [returnCustomers, setReturnCustomers] = useState<Awaited<ReturnType<typeof getReturnCustomers>>>([])
   const [pickups, setPickups] = useState<Pickup[]>([])
   const [signatures, setSignatures] = useState<Signature[]>([])
   const [deliveriesWithoutBoxes, setDeliveriesWithoutBoxes] = useState<Awaited<ReturnType<typeof getDeliveriesWithoutBoxes>>>([])
@@ -168,7 +99,6 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
   const [updatedAt, setUpdatedAt] = useState<string | null>(null)
   const [settingsVisible, setSettingsVisible] = useState(false)
   const [logoutRequested, setLogoutRequested] = useState(false)
-  const [returnVisible, setReturnVisible] = useState(false)
   const [speedVisible, setSpeedVisible] = useState(false)
   const speedTruckX = useRef(new Animated.Value(-280)).current
   const [canhotoVisible, setCanhotoVisible] = useState(false)
@@ -178,27 +108,20 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
   const [deliveryPhotoUri, setDeliveryPhotoUri] = useState<string | null>(null)
   const [deliveryCounts, setDeliveryCounts] = useState<Record<DeliveryBoxType, string>>(EMPTY_DELIVERY_COUNTS)
   const [deliveryNotes, setDeliveryNotes] = useState('')
-  const [returnBoxes, setReturnBoxes] = useState<Record<BoxType, string>>({
-    bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '', pregados: '',
-  })
-  const [returnCustomerId, setReturnCustomerId] = useState('')
-  const [returnCustomerSearch, setReturnCustomerSearch] = useState('')
-  const [returnNoPickupReason, setReturnNoPickupReason] = useState('')
   const turnScroll = useRef<ScrollViewInstance | null>(null)
   const canhotoSectionY = useRef(0)
   const statementSectionY = useRef(0)
 
   const reload = useCallback(async () => {
-    const [packageRow, accountRows, returnCustomerRows, pickupRows, signatureRows, routeEnd, cached, pendingCount, pendingDeliveryIdsNow, stamp,
+    const [packageRow, accountRows, pickupRows, signatureRows, routeEnd, cached, pendingCount, pendingDeliveryIdsNow, stamp,
       withoutBoxes, storeReturnRows] = await Promise.all([
-      getActivePackage(db), getAccounts(db), getReturnCustomers(db), getPickups(db), getSignatures(db), getRouteEnd(db), getCachedStatement(db),
+      getActivePackage(db), getAccounts(db), getPickups(db), getSignatures(db), getRouteEnd(db), getCachedStatement(db),
       pendingEventCount(db), pendingDeliveryCustomers(db), db.getFirstAsync<{ atualizado_em: string }>('SELECT atualizado_em FROM sync_estado WHERE id = 1'),
       getDeliveriesWithoutBoxes(db), getStoreReturns(db),
     ])
     setDeliveriesWithoutBoxes(withoutBoxes)
     setStoreReturns(storeReturnRows)
     setAccounts(accountRows)
-    setReturnCustomers(returnCustomerRows)
     setPickups(pickupRows)
     setSignatures(signatureRows)
     setRouteEndId(routeEnd?.bubble_id ?? null)
@@ -208,6 +131,11 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     setStatement(cached)
     setUpdatedAt(stamp?.atualizado_em ?? null)
   }, [db])
+
+  // Ao voltar de um formulário (outra rota), o turno relê o que foi gravado no aparelho.
+  useFocusEffect(useCallback(() => {
+    reload().catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Não foi possível atualizar o turno.'))
+  }, [reload]))
 
   const pullNow = useCallback(async (silent = false) => {
     lastPullAt.current = Date.now()
@@ -580,18 +508,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     else if (new File(attachment.localUri).exists) new File(attachment.localUri).delete()
   }
 
-  // A página marca o aviso de vencimento da carteira ao abrir o registro de retorno.
-  const openReturn = async () => {
-    const notice = await getDueLicenseNotice(db)
-    if (notice) {
-      const due = notice.data_de_validade ? new Date(notice.data_de_validade).toLocaleDateString('pt-BR') : 'em breve'
-      Alert.alert('Carteira de motorista', `Sua CNH vence em ${due}. Providencie a renovação.`, [{
-        text: 'Entendi',
-        onPress: () => void submitEvent('aviso_carteira_lido', { validade_carteira_id: notice.bubble_id, aviso: notice.aviso }, 'Aviso da carteira'),
-      }])
-    }
-    setReturnVisible(true)
-  }
+  const openReturn = () => router.push('/retorno')
 
   const closeRoute = async () => {
     if (!routeEndId) return
@@ -619,54 +536,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     } finally { setBusy(false) }
   }
 
-  const saveReturn = async () => {
-    if (!returnCustomerId) {
-      setNotice('Selecione o cliente do retorno.')
-      return
-    }
-    const quantities = Object.fromEntries(
-      BOX_TYPES.map(({ id }) => [id, Number.parseInt(returnBoxes[id], 10) || 0]),
-    ) as Record<BoxType, number>
-    const boxes = Object.fromEntries(Object.entries(quantities).filter(([, quantity]) => quantity > 0))
-    const noPickupReason = returnNoPickupReason.trim()
-    if (!Object.keys(boxes).length && !noPickupReason) {
-      setNotice('Informe ao menos uma quantidade ou o motivo de não coleta.')
-      return
-    }
-
-    setBusy(true)
-    try {
-      const permission = await Location.requestForegroundPermissionsAsync()
-      if (permission.status !== 'granted') throw new Error('A localização é necessária para registrar o retorno.')
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
-      setBusy(false)
-      const saved = await submitEvent('retorno_registrado', {
-        cliente_id: returnCustomerId,
-        caixas: boxes,
-        motivo_nao_coleta: noPickupReason,
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      }, 'Retorno')
-      if (saved) {
-        setReturnVisible(false)
-        setReturnBoxes(Object.fromEntries(BOX_TYPES.map(({ id }) => [id, ''])) as Record<BoxType, string>)
-        setReturnCustomerId('')
-        setReturnCustomerSearch('')
-        setReturnNoPickupReason('')
-      }
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Não foi possível obter a localização do retorno.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const packageIsExpired = useMemo(() => !packageExpiry || new Date(packageExpiry) <= new Date(), [packageExpiry])
-  const selectedReturnCustomer = returnCustomers.find((customer) => customer.cliente_id === returnCustomerId)
-  const filteredReturnCustomers = returnCustomers.filter((customer) => {
-    const query = returnCustomerSearch.trim().toLocaleLowerCase('pt-BR')
-    return !query || `${customer.nome ?? ''} ${customer.codigo ?? ''}`.toLocaleLowerCase('pt-BR').includes(query)
-  }).slice(0, 80)
   const selectedDelivery = deliveryGroups.find((group) => group.clienteId === deliveryCustomerId)
   const pendingDeliverySet = useMemo(() => new Set(pendingDeliveryIds), [pendingDeliveryIds])
 
@@ -703,7 +573,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
       {tab === 'turno' ? (
         <ScrollView ref={turnScroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Pressable
-            onPress={() => void openReturn()}
+            onPress={openReturn}
             style={({ pressed }) => [styles.hero, pressed && styles.pressed]}
           >
             <View style={styles.heroTextWrap}>
@@ -839,7 +709,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
         <StatementScreen statement={statement} busy={busy} notice={notice} demo={DEMO_MODE} onReload={() => void showStatement()} />
       )}
 
-      <Modal visible={settingsVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setSettingsVisible(false)}>
+      <Overlay visible={settingsVisible} onRequestClose={() => setSettingsVisible(false)}>
         <ModalFrame title="Configurações" onClose={() => setSettingsVisible(false)}>
           <Text style={styles.cardMeta}>{DEMO_MODE ? 'Modo de demonstração · dados fictícios e locais' : 'Sessão do motorista'}</Text>
           <ActionButton label="Fechar" icon="close-outline" onPress={() => setSettingsVisible(false)} />
@@ -852,9 +722,9 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
             ])}
           />
         </ModalFrame>
-      </Modal>
+      </Overlay>
 
-      <Modal visible={speedVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setSpeedVisible(false)}>
+      <Overlay visible={speedVisible} onRequestClose={() => setSpeedVisible(false)}>
         <View style={styles.speedBackdrop}>
           <View style={styles.speedCard}>
             <View style={styles.speedHeader}>
@@ -897,9 +767,9 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
             </Pressable>
           </View>
         </View>
-      </Modal>
+      </Overlay>
 
-      <Modal visible={deliveryVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setDeliveryVisible(false)}>
+      <Overlay visible={deliveryVisible} onRequestClose={() => setDeliveryVisible(false)}>
         <ModalFrame title="Confirmar entrega" onClose={() => setDeliveryVisible(false)}>
           <Text style={styles.cardTitle}>{selectedDelivery?.cliente ?? 'Cliente'}</Text>
           <Text style={styles.cardMeta}>Confira as quantidades recebidas e fotografe a entrega. A divergência será calculada em relação às saídas pendentes.</Text>
@@ -954,9 +824,9 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
           <ActionButton label="Registrar entrega" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || !deliveryPhotoUri || packageIsExpired} onPress={() => void saveDelivery()} />
           {packageIsExpired && <Text style={styles.cardMeta}>Atualize o turno antes de confirmar a entrega.</Text>}
         </ModalFrame>
-      </Modal>
+      </Overlay>
 
-      <Modal visible={canhotoVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={resetCanhoto}>
+      <Overlay visible={canhotoVisible} onRequestClose={resetCanhoto}>
         <ModalFrame title="Canhoto" onClose={resetCanhoto}>
           <Text style={styles.cardMeta}>Leia o código de barras ou o QR da nota, ou escolha o canhoto pelo código do cliente. Depois fotografe o canhoto assinado.</Text>
           <CanhotoScanner
@@ -997,9 +867,9 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
             onPress={() => void saveCanhoto()}
           />
         </ModalFrame>
-      </Modal>
+      </Overlay>
 
-      <Modal visible={!!storeReturnCustomerId} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setStoreReturnCustomerId(null)}>
+      <Overlay visible={!!storeReturnCustomerId} onRequestClose={() => setStoreReturnCustomerId(null)}>
         <ModalFrame title="Confirme o retorno" onClose={() => setStoreReturnCustomerId(null)}>
           <Text style={styles.cardTitle}>{storeReturns.find((item) => item.cliente_id === storeReturnCustomerId)?.cliente ?? 'Cliente'}</Text>
           <Text style={styles.cardMeta}>Os números vêm do que a loja lançou. Corrija se contar diferente: a diferença vira divergência.</Text>
@@ -1019,74 +889,7 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
           ))}
           <ActionButton label="Concluir" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || packageIsExpired} onPress={() => void saveStoreReturn()} />
         </ModalFrame>
-      </Modal>
-
-      <Modal visible={returnVisible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setReturnVisible(false)}>
-        <ModalFrame title="Registrar retorno de caixas" onClose={() => setReturnVisible(false)}>
-          <Floating3DImage source={ICONS.boxes} style={styles.modalArtwork} />
-          <Text style={styles.cardMeta}>O retorno será salvo na fila do aparelho e enviado quando houver conexão. A localização é obrigatória.</Text>
-          <Text style={styles.fieldLabel}>Cliente</Text>
-          <TextInput
-            accessibilityLabel="Buscar cliente para retorno"
-            value={returnCustomerSearch}
-            onChangeText={(value) => { setReturnCustomerSearch(value); setReturnCustomerId('') }}
-            placeholder="Buscar por nome ou código"
-            style={styles.input}
-          />
-          {selectedReturnCustomer ? (
-            <Pressable onPress={() => setReturnCustomerId('')} style={[styles.returnCustomerOption, styles.returnCustomerSelected]}>
-              <Ionicons name="checkmark-circle" size={19} color={COLORS.brandDark} />
-              <View style={styles.flex}>
-                <Text style={styles.cardTitle}>{selectedReturnCustomer.nome ?? 'Cliente sem nome'}</Text>
-                {!!selectedReturnCustomer.codigo && <Text style={styles.cardMeta}>{selectedReturnCustomer.codigo}</Text>}
-              </View>
-              <Text style={styles.returnChange}>Alterar</Text>
-            </Pressable>
-          ) : returnCustomers.length === 0 ? (
-            <Text style={styles.cardMeta}>Nenhum cliente de retorno no pacote. Atualize o turno quando estiver conectado.</Text>
-          ) : (
-            <View style={styles.returnCustomerList}>
-              {filteredReturnCustomers.map((customer) => (
-                <Pressable key={customer.cliente_id} onPress={() => { setReturnCustomerId(customer.cliente_id); setReturnCustomerSearch(customer.nome ?? customer.codigo ?? '') }} style={styles.returnCustomerOption}>
-                  <Ionicons name="business-outline" size={18} color={COLORS.brandDark} />
-                  <View style={styles.flex}>
-                    <Text style={styles.cardTitle}>{customer.nome ?? 'Cliente sem nome'}</Text>
-                    {!!customer.codigo && <Text style={styles.cardMeta}>{customer.codigo}</Text>}
-                  </View>
-                </Pressable>
-              ))}
-              {filteredReturnCustomers.length === 0 && <Text style={styles.cardMeta}>Nenhum cliente corresponde à busca.</Text>}
-              {filteredReturnCustomers.length === 80 && <Text style={styles.cardMeta}>Refine a busca para ver outros clientes.</Text>}
-            </View>
-          )}
-          <Text style={[styles.fieldLabel, styles.fieldGap]}>Quantidades</Text>
-          {BOX_TYPES.map(({ id, label }) => (
-            <View key={id} style={styles.quantityRow}>
-              <Text style={styles.cardTitle}>{label}</Text>
-              <TextInput
-                accessibilityLabel={`Quantidade de ${label}`}
-                value={returnBoxes[id]}
-                onChangeText={(value) => setReturnBoxes((current) => ({ ...current, [id]: value.replace(/[^0-9]/g, '').slice(0, 6) }))}
-                keyboardType="number-pad"
-                maxLength={6}
-                placeholder="0"
-                style={styles.quantityInput}
-              />
-            </View>
-          ))}
-          <Text style={[styles.fieldLabel, styles.fieldGap]}>Motivo de não coleta (se aplicável)</Text>
-          <TextInput
-            accessibilityLabel="Motivo de não coleta"
-            value={returnNoPickupReason}
-            onChangeText={setReturnNoPickupReason}
-            placeholder="Informe o motivo quando não houver caixas"
-            multiline
-            style={[styles.input, styles.returnReasonInput]}
-          />
-          <ActionButton label="Registrar retorno" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || !returnCustomerId || packageIsExpired} onPress={() => void saveReturn()} />
-          {packageIsExpired && <Text style={styles.cardMeta}>Atualize o turno antes de registrar um retorno.</Text>}
-        </ModalFrame>
-      </Modal>
+      </Overlay>
     </SafeAreaView>
   )
 }
@@ -1191,10 +994,6 @@ function CanhotoScanner({ photo, onPhoto, onScanned }: { photo: string | null; o
   )
 }
 
-function LoadingScreen({ label }: { label: string }) {
-  return <SafeAreaView style={[styles.safe, styles.center]}><StatusBar style="dark" /><ActivityIndicator size="large" color={COLORS.brandDark} /><Text style={styles.cardMeta}>{label}</Text></SafeAreaView>
-}
-
 function Card({ children, style }: { children: ReactNode; style?: object }) {
   return <View style={[styles.card, style]}>{children}</View>
 }
@@ -1249,7 +1048,7 @@ function Floating3DImage({ source, style }: { source: ImageSourcePropType; style
 
 function ModalFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
-    // Edge-to-edge (Android 15+): o teclado não redimensiona a janela do Modal, então o popup recua sozinho.
+    // Edge-to-edge (Android 15+): o teclado não redimensiona a janela, então o popup recua sozinho.
     <KeyboardAvoidingView behavior="padding" style={styles.modalBackdrop}>
       <Pressable accessibilityLabel="Fechar janela" onPress={onClose} style={styles.modalDismissArea} />
       <View style={styles.modalCard}>
@@ -1434,11 +1233,8 @@ const styles = StyleSheet.create({
   modalHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 },
   modalContent: { flexShrink: 1 },
   modalClose: { width: 36, height: 36, borderRadius: 18, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' },
-  modalArtwork: { width: 92, height: 82, alignSelf: 'center', marginVertical: 4 },
-  returnCustomerList: { maxHeight: 210, marginTop: 6, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, paddingHorizontal: 10 },
   returnCustomerOption: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line, paddingVertical: 7 },
   returnCustomerSelected: { marginTop: 7, paddingHorizontal: 10, borderRadius: 13, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white },
-  returnChange: { color: COLORS.brandDark, fontSize: 11, fontWeight: '800' },
   returnReasonInput: { height: 76, paddingTop: 12, textAlignVertical: 'top' },
   deliveryPhotoPlaceholder: { height: 132, borderRadius: 16, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center', gap: 7 },
   deliveryPhotoPreview: { width: '100%', height: 190, borderRadius: 16, marginBottom: 4, backgroundColor: COLORS.white },

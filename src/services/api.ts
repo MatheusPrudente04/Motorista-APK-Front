@@ -27,6 +27,7 @@ export type Statement = {
 export type GpsResponse = { recebidos: number; repetido: boolean }
 
 const baseUrl = (process.env.EXPO_PUBLIC_API_URL ?? '').trim().replace(/\/$/, '')
+const accessCode = (process.env.EXPO_PUBLIC_ACCESS ?? '').trim()
 export const DEMO_MODE = __DEV__ && !baseUrl
 
 export class ApiError extends Error {
@@ -61,10 +62,11 @@ async function request<T>(path: string, options: RequestInit = {}, token?: strin
 
 export const api = {
   // documento: CPF ou CNPJ. "cpf" segue junto para a API publicada antes do login por CNPJ.
+  // acesso: unidade fixada no build; a API recusa motorista de outra unidade.
   login: (documento: string, senha: string, deviceId: string) =>
     request<LoginResponse>('/v1/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ documento, cpf: documento, senha, aparelho_id: deviceId }),
+      body: JSON.stringify({ documento, cpf: documento, senha, aparelho_id: deviceId, acesso: accessCode }),
     }),
 
   pull: (token: string) => request<PullResponse>('/v1/sync/pull', {}, token),
