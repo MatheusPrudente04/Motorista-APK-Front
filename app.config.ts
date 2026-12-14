@@ -9,7 +9,10 @@ const config: ExpoConfig = {
   userInterfaceStyle: 'light',
   android: {
     package: 'br.com.comprover.motorista',
-    permissions: ['ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION'],
+    permissions: [
+      'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'ACCESS_BACKGROUND_LOCATION',
+      'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_LOCATION', 'RECORD_AUDIO',
+    ],
   },
   ios: { bundleIdentifier: 'br.com.comprover.motorista', supportsTablet: false },
   plugins: [
@@ -17,7 +20,14 @@ const config: ExpoConfig = {
     'expo-camera',
     'expo-image-picker',
     ['expo-sqlite', { useSQLCipher: true }],
-    ['expo-location', { locationWhenInUsePermission: 'A localização é usada para registrar os pontos da rota.' }],
+    ['expo-location', {
+      locationWhenInUsePermission: 'A localização é usada para registrar os pontos da rota.',
+      locationAlwaysAndWhenInUsePermission: 'Permita "o tempo todo" para a rota ser registrada a cada 5 minutos com o app fechado.',
+      isAndroidBackgroundLocationEnabled: true,
+      isAndroidForegroundServiceEnabled: true,
+    }],
+    ['expo-audio', { microphonePermission: 'O microfone grava o áudio da entrega.' }],
+    'expo-task-manager',
   ],
   extra: { apiUrl: process.env.EXPO_PUBLIC_API_URL ?? '' },
 }

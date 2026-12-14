@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ActivityIndicator, Alert, Animated, Easing, KeyboardAvoidingView, Modal, Platform,
+  ActivityIndicator, Alert, Animated, AppState, Easing, KeyboardAvoidingView, Modal, Platform,
   Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
   useWindowDimensions,
   type ImageStyle, type StyleProp,
@@ -8,6 +8,7 @@ import {
   type ScrollViewInstance,
 } from 'react-native'
 import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite'
+import { Directory, File, Paths } from 'expo-file-system'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
 import { Ionicons } from '@expo/vector-icons'
@@ -15,6 +16,7 @@ import * as Location from 'expo-location'
 import * as Crypto from 'expo-crypto'
 import * as ImagePicker from 'expo-image-picker'
 import { CameraView, useCameraPermissions } from 'expo-camera'
+import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio'
 import { WebView } from 'react-native-webview'
 import { jwtDecode } from 'jwt-decode'
 import { ICONS } from './assets3d'
@@ -22,28 +24,66 @@ import { api, DEMO_MODE, type Statement } from './services/api'
 import { DEMO_PULL, DEMO_STATEMENT, DEMO_TOKEN } from './services/demo'
 import { clearToken, getDeviceId, getSavedToken, saveToken } from './services/device'
 import { flushEventQueue, flushGpsQueue } from './services/sync'
-import { initializeDatabase, savePull, createLocalReturn, getAccounts, getActivePackage, getCachedStatement,
-  getEventState, getPickups, getRouteEnd, getSignatures, addGpsPoint, saveStatement,
-  enqueueEvent, hasPendingAction, applyLocalEvent, pendingEventCount } from './db/database'
+import { captureGpsNow, GPS_INTERVAL_MS, startGpsTracking, type GpsMode } from './services/gpsTracker'
+import { reasonMessage } from './services/messages'
+import { initializeDatabase, savePull, getAccounts, getActivePackage, getCachedStatement,
+  getEventState, getPickups, getReturnCustomers, getRouteEnd, getSignatures, addGpsPoint, saveStatement,
+  enqueueEvent, hasPendingAction, applyLocalEvent, pendingDeliveryCustomers, pendingEventCount,
+  getDeliveriesWithoutBoxes, getStoreReturns, getDueLicenseNotice, DATABASE_NAME,
+  type QueuedFile, type SignatureRow } from './db/database'
 
 type Account = Awaited<ReturnType<typeof getAccounts>>[number]
 type Pickup = Awaited<ReturnType<typeof getPickups>>[number]
 type Signature = Awaited<ReturnType<typeof getSignatures>>[number]
 type Tab = 'turno' | 'extrato'
-type BoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'pregados'
+// Os mesmos campos do popup de retorno da página motorista.
+type BoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco' | 'pregados'
+type DeliveryBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'outros' | 'isopor' | 'agua_de_coco'
+type StoreReturnBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco'
+type DeliveryGroup = { clienteId: string; cliente: string; rota: string | null; requiresStoreCode: boolean; expected: Record<DeliveryBoxType, number> }
+type QueuedAttachment = QueuedFile
+// Pull em segundo plano para o aparelho ter o turno e o extrato atualizados quando ficar sem sinal.
+const BACKGROUND_PULL_MS = 15 * 60 * 1000
 
 const BOX_TYPES: { id: BoxType; label: string }[] = [
   { id: 'bandeja', label: 'Bandeja' },
   { id: 'caixotao', label: 'Caixotão' },
-  { id: 'maloqueira', label: 'Maloqueira' },
-  { id: 'pregados', label: 'Pregados' },
+  { id: 'maloqueira', label: 'Caixa pq (maloqueira)' },
+  { id: 'isopor', label: 'Isopor' },
+  { id: 'agua_de_coco', label: 'Água de coco' },
+  { id: 'pregados', label: 'Pregados / descartáveis' },
 ]
+
+const STORE_RETURN_BOX_TYPES: { id: StoreReturnBoxType; label: string }[] = [
+  { id: 'bandeja', label: 'Bandeja' },
+  { id: 'caixotao', label: 'Caixotão' },
+  { id: 'maloqueira', label: 'Caixa pq (maloqueira)' },
+  { id: 'isopor', label: 'Isopor' },
+  { id: 'agua_de_coco', label: 'Água de coco' },
+]
+
+const DELIVERY_BOX_TYPES: { id: DeliveryBoxType; label: string }[] = [
+  { id: 'bandeja', label: 'Bandeja' },
+  { id: 'caixotao', label: 'Caixotão' },
+  { id: 'maloqueira', label: 'Maloqueira' },
+  { id: 'outros', label: 'Outros' },
+  { id: 'isopor', label: 'Isopor / legumes' },
+  { id: 'agua_de_coco', label: 'Água de coco' },
+]
+
+const EMPTY_DELIVERY_COUNTS: Record<DeliveryBoxType, string> = { bandeja: '', caixotao: '', maloqueira: '', outros: '', isopor: '', agua_de_coco: '' }
+
+// Chave de acesso da NF-e (44 dígitos), no código de barras do canhoto ou dentro do QR: CNPJ do emissor e número da nota.
+function readInvoiceKey(data: string) {
+  const key = data.match(/\d{44}/)?.[0]
+  return key ? { nota: key.slice(25, 34), cnpj: key.slice(6, 20) } : null
+}
 
 const ORBIT_SCENE_URI = Image.resolveAssetSource(require('./assets/orbit-delivery-scene.html'))?.uri
 
 export default function App() {
   return (
-    <SQLiteProvider databaseName="motorista.db" onInit={initializeDatabase}>
+    <SQLiteProvider databaseName={DATABASE_NAME} onInit={initializeDatabase}>
       <MotoristaApp />
     </SQLiteProvider>
   )
@@ -98,144 +138,145 @@ function MotoristaApp() {
   return <HomeScreen token={token} driverName={driverName} onLogout={onLogout} />
 }
 
-function LoginScreen({ onLogin }: { onLogin: (cpf: string, password: string) => Promise<string> }) {
+// CPF (11 dígitos) ou CNPJ (14), com a máscara de cada um.
+function formatDocument(value: string) {
+  const d = value.replace(/\D/g, '').slice(0, 14)
+  if (d.length <= 11) {
+    if (d.length <= 3) return d
+    if (d.length <= 6) return `${d.slice(0, 3)}.${d.slice(3)}`
+    if (d.length <= 9) return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6)}`
+    return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`
+  }
+  return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`
+}
+
+function LoginScreen({ onLogin }: { onLogin: (document: string, password: string) => Promise<string> }) {
   const { height: windowHeight } = useWindowDimensions()
-  const [cpf, setCpf] = useState('')
+  const [documentText, setDocumentText] = useState('')
   const [password, setPassword] = useState('')
+  const [passwordVisible, setPasswordVisible] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [sceneFailed, setSceneFailed] = useState(false)
   const [focusedField, setFocusedField] = useState<'user' | 'password' | null>(null)
-  const loginY = useRef(new Animated.Value(42)).current
-  const loginOpacity = useRef(new Animated.Value(0)).current
-  const cardGlow = useRef(new Animated.Value(0)).current
-  const loginRevealed = useRef(false)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const sheetY = useRef(new Animated.Value(windowHeight)).current
+  const backdrop = useRef(new Animated.Value(0)).current
+  const scroll = useRef<ScrollViewInstance>(null)
 
-  useEffect(() => {
-    const cardLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(cardGlow, { toValue: 1, duration: 2200, useNativeDriver: true }),
-        Animated.timing(cardGlow, { toValue: 0, duration: 2200, useNativeDriver: true }),
-      ]),
-    )
-    cardLoop.start()
-    return () => {
-      cardLoop.stop()
-    }
-  }, [cardGlow])
-
-  const formatCpf = (value: string) => {
-    const digits = value.replace(/\D/g, '').slice(0, 11)
-    if (digits.length <= 3) return digits
-    if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`
-    if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`
-    return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`
+  const openSheet = () => {
+    if (sheetOpen) return
+    setSheetOpen(true)
+    Animated.parallel([
+      Animated.spring(sheetY, { toValue: 0, useNativeDriver: true, damping: 22, stiffness: 190, mass: 0.9 }),
+      Animated.timing(backdrop, { toValue: 1, duration: 260, useNativeDriver: true }),
+    ]).start()
   }
 
+  const closeSheet = () => {
+    if (busy) return
+    Animated.parallel([
+      Animated.timing(sheetY, { toValue: windowHeight, duration: 240, easing: Easing.in(Easing.cubic), useNativeDriver: true }),
+      Animated.timing(backdrop, { toValue: 0, duration: 220, useNativeDriver: true }),
+    ]).start(() => {
+      setSheetOpen(false)
+      scroll.current?.scrollTo({ y: 0, animated: true })
+    })
+  }
+
+  const digits = documentText.replace(/\D/g, '')
   const submit = async () => {
     setError('')
-    if (!cpf.trim() || !password) return setError('Informe seu CPF e senha.')
+    if (digits.length !== 11 && digits.length !== 14) return setError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos).')
+    if (!password) return setError('Informe sua senha do Comprove.')
     setBusy(true)
-    try { await onLogin(cpf, password) }
+    try { await onLogin(digits, password) }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível entrar.') }
     finally { setBusy(false) }
   }
 
   return (
     <SafeAreaView style={styles.loginSafe}>
-      <StatusBar style="light" />
-      <KeyboardAvoidingView style={styles.loginScene} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView
-          style={{ flex: 1 }}
-          contentContainerStyle={styles.loginScrollContent}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          scrollEventThrottle={16}
-          onScroll={(event) => {
-            const shouldReveal = event.nativeEvent.contentOffset.y > 50
-            if (shouldReveal === loginRevealed.current) return
-            loginRevealed.current = shouldReveal
-            Animated.parallel([
-              Animated.timing(loginY, {
-                toValue: shouldReveal ? 0 : 42,
-                duration: shouldReveal ? 420 : 220,
-                useNativeDriver: true,
-              }),
-              Animated.timing(loginOpacity, {
-                toValue: shouldReveal ? 1 : 0,
-                duration: shouldReveal ? 420 : 180,
-                useNativeDriver: true,
-              }),
-            ]).start()
-          }}
-          bounces
-        >
-          <View style={[styles.loginHero, { height: Math.max(windowHeight * 0.8, 620) }]}>
-            <View style={styles.loginBrand}>
-              <Image source={ICONS.logo} resizeMode="contain" style={styles.loginLogo} />
-              <Text style={styles.loginWordmark}>Comprove</Text>
-            </View>
-            <View style={[styles.loginSceneFrame, { height: Math.min(windowHeight * 0.5, 420) }]}>
-              {sceneFailed || !ORBIT_SCENE_URI ? (
-                <View style={styles.loginSceneError}>
-                  <Ionicons name="cloud-offline-outline" size={28} color="#b4c9b8" />
-                  <Text style={styles.loginSceneErrorText}>Não foi possível carregar a animação 3D.</Text>
-                </View>
-              ) : (
-                <WebView
-                  source={{ uri: ORBIT_SCENE_URI }}
-                  style={styles.loginWebView}
-                  originWhitelist={['*']}
-                  javaScriptEnabled
-                  domStorageEnabled
-                  scrollEnabled={false}
-                  pointerEvents="none"
-                  onError={(event) => {
-                    console.warn('Falha ao carregar a cena 3D do login:', event.nativeEvent.description)
-                    setSceneFailed(true)
-                  }}
-                />
-              )}
-            </View>
-            <View style={styles.loginScrollHint}>
-              <Ionicons name="chevron-up" size={18} color="#a9bcaa" />
-              <Text style={styles.loginScrollHintText}>Deslize para acessar</Text>
-            </View>
+      <StatusBar style="dark" />
+      <ScrollView
+        ref={scroll}
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.loginScrollContent}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={(event) => {
+          // rolar para baixo abre o login
+          if (event.nativeEvent.contentOffset.y > 40) openSheet()
+        }}
+        bounces
+      >
+        {/* A cena (orbit-delivery-scene.html) traz marca, chamada e o planeta; ocupa a primeira tela inteira. */}
+        <View style={[styles.loginHero, { height: Math.max(windowHeight - 24, 600) }]}>
+          <View style={styles.loginSceneFrame}>
+            {sceneFailed || !ORBIT_SCENE_URI ? (
+              <View style={styles.loginSceneError}>
+                <Ionicons name="cloud-offline-outline" size={28} color="#6e8573" />
+                <Text style={styles.loginSceneErrorText}>Não foi possível carregar a animação 3D.</Text>
+              </View>
+            ) : (
+              <WebView
+                source={{ uri: ORBIT_SCENE_URI }}
+                style={styles.loginWebView}
+                originWhitelist={['*']}
+                javaScriptEnabled
+                domStorageEnabled
+                scrollEnabled={false}
+                pointerEvents="none"
+                onError={(event) => {
+                  console.warn('Falha ao carregar a cena 3D do login:', event.nativeEvent.description)
+                  setSceneFailed(true)
+                }}
+              />
+            )}
           </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Acessar com sua conta Comprove" onPress={openSheet} style={styles.loginScrollHint}>
+            <Ionicons name="chevron-up" size={18} color="#2f8d41" />
+            <Text style={styles.loginScrollHintText}>Deslize para acessar</Text>
+          </Pressable>
+        </View>
+        {/* espaço para o gesto de rolar existir */}
+        <View style={{ height: 120 }} />
+      </ScrollView>
 
-          <Animated.View style={[
-            styles.loginCard,
-            {
-              opacity: loginOpacity,
-              transform: [{ translateY: loginY }],
-              borderColor: cardGlow.interpolate({ inputRange: [0, 1], outputRange: ['#dde9d9', '#96cea5'] }),
-            },
-          ]}>
-            <Animated.View
-              style={[
-                styles.loginCardShine,
-                {
-                  transform: [{
-                    translateX: cardGlow.interpolate({ inputRange: [0, 1], outputRange: [-220, 220] }),
-                  }],
-                },
-              ]}
-            />
-            <Text style={styles.fieldLabel}>CPF</Text>
+      <Modal visible={sheetOpen} transparent animationType="none" statusBarTranslucent onRequestClose={closeSheet}>
+        <Animated.View style={[styles.sheetBackdrop, { opacity: backdrop }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={closeSheet} accessibilityLabel="Fechar" />
+        </Animated.View>
+        <KeyboardAvoidingView style={styles.sheetHost} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} pointerEvents="box-none">
+          <Animated.View style={[styles.sheet, { transform: [{ translateY: sheetY }] }]}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.sheetHeader}>
+              <Image source={ICONS.logo} resizeMode="contain" style={styles.sheetLogo} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sheetTitle}>Entrar no Comprove</Text>
+                <Text style={styles.sheetSubtitle}>Use o mesmo CPF ou CNPJ e senha do seu cadastro no Comprove.</Text>
+              </View>
+            </View>
+
+            <Text style={styles.fieldLabel}>CPF ou CNPJ</Text>
             <View style={[styles.loginInputWrap, focusedField === 'user' && styles.loginInputFocused]}>
               <Ionicons name="person-outline" size={18} color={COLORS.brandDark} />
               <TextInput
-                value={cpf}
-                onChangeText={(value) => setCpf(formatCpf(value))}
+                value={documentText}
+                onChangeText={(value) => setDocumentText(formatDocument(value))}
                 onFocus={() => setFocusedField('user')}
                 onBlur={() => setFocusedField(null)}
                 placeholder="000.000.000-00"
+                placeholderTextColor="#9aab9c"
                 keyboardType="number-pad"
                 autoCapitalize="none"
                 autoComplete="username"
+                textContentType="username"
+                returnKeyType="next"
                 style={styles.loginInput}
               />
             </View>
+
             <Text style={[styles.fieldLabel, styles.fieldGap]}>Senha</Text>
             <View style={[styles.loginInputWrap, focusedField === 'password' && styles.loginInputFocused]}>
               <Ionicons name="lock-closed-outline" size={18} color={COLORS.brandDark} />
@@ -244,14 +285,22 @@ function LoginScreen({ onLogin }: { onLogin: (cpf: string, password: string) => 
                 onChangeText={setPassword}
                 onFocus={() => setFocusedField('password')}
                 onBlur={() => setFocusedField(null)}
-                placeholder="Digite sua senha"
-                secureTextEntry
+                placeholder="Sua senha do Comprove"
+                placeholderTextColor="#9aab9c"
+                secureTextEntry={!passwordVisible}
                 autoComplete="current-password"
+                textContentType="password"
+                returnKeyType="go"
                 style={styles.loginInput}
                 onSubmitEditing={() => void submit()}
               />
+              <Pressable hitSlop={10} onPress={() => setPasswordVisible((v) => !v)} accessibilityLabel={passwordVisible ? 'Ocultar senha' : 'Mostrar senha'}>
+                <Ionicons name={passwordVisible ? 'eye-off-outline' : 'eye-outline'} size={19} color="#6e8573" />
+              </Pressable>
             </View>
+
             {!!error && <Text style={styles.errorText}>{error}</Text>}
+
             <Pressable
               accessibilityRole="button"
               disabled={busy}
@@ -259,12 +308,14 @@ function LoginScreen({ onLogin }: { onLogin: (cpf: string, password: string) => 
               style={({ pressed }) => [styles.loginButton, busy && styles.actionDisabled, pressed && styles.pressed]}
             >
               {busy ? <ActivityIndicator color="#fff" /> : <Image source={ICONS.logo} resizeMode="contain" style={styles.loginButtonLogo} />}
-              <Text style={styles.loginButtonText}>{busy ? 'Sincronizando…' : 'Sincronizar com o Comprove'}</Text>
+              <Text style={styles.loginButtonText}>{busy ? 'Sincronizando…' : 'Sincronizar com Comprove'}</Text>
             </Pressable>
-            <Text style={styles.smallNote}>Ambiente de demonstração</Text>
+            <Text style={styles.smallNote}>
+              {DEMO_MODE ? 'Ambiente de demonstração' : 'Somente cadastros de Motorista ou Ajudante têm acesso.'}
+            </Text>
           </Animated.View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   )
 }
@@ -273,53 +324,85 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
   const db = useSQLiteContext()
   const [tab, setTab] = useState<Tab>('turno')
   const [accounts, setAccounts] = useState<Account[]>([])
+  const [returnCustomers, setReturnCustomers] = useState<Awaited<ReturnType<typeof getReturnCustomers>>>([])
   const [pickups, setPickups] = useState<Pickup[]>([])
   const [signatures, setSignatures] = useState<Signature[]>([])
+  const [deliveriesWithoutBoxes, setDeliveriesWithoutBoxes] = useState<Awaited<ReturnType<typeof getDeliveriesWithoutBoxes>>>([])
+  const [storeReturns, setStoreReturns] = useState<Awaited<ReturnType<typeof getStoreReturns>>>([])
+  const [storeReturnCustomerId, setStoreReturnCustomerId] = useState<string | null>(null)
+  const [storeReturnCounts, setStoreReturnCounts] = useState<Record<StoreReturnBoxType, string>>({ bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '' })
+  const [gpsMode, setGpsMode] = useState<GpsMode | null>(null)
+  const [canhotoCode, setCanhotoCode] = useState('')
+  const [canhotoSignatureId, setCanhotoSignatureId] = useState<string | null>(null)
+  const [canhotoInvoice, setCanhotoInvoice] = useState<{ nota: string; cnpj: string } | null>(null)
+  const [deliveryStoreCode, setDeliveryStoreCode] = useState('')
+  const [deliveryAudioUri, setDeliveryAudioUri] = useState<string | null>(null)
+  const [recording, setRecording] = useState(false)
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY)
+  const lastPullAt = useRef(0)
   const [routeEndId, setRouteEndId] = useState<string | null>(null)
   const [statement, setStatement] = useState<Statement | null>(null)
   const [packageExpiry, setPackageExpiry] = useState<string | null>(null)
   const [pending, setPending] = useState(0)
+  const [pendingDeliveryIds, setPendingDeliveryIds] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [updatedAt, setUpdatedAt] = useState<string | null>(null)
   const [settingsVisible, setSettingsVisible] = useState(false)
-  const [checkInVisible, setCheckInVisible] = useState(false)
   const [returnVisible, setReturnVisible] = useState(false)
-  const [checkInDone, setCheckInDone] = useState(false)
-  const [checkOutDone, setCheckOutDone] = useState(false)
   const [speedVisible, setSpeedVisible] = useState(false)
   const speedTruckX = useRef(new Animated.Value(-280)).current
   const [canhotoVisible, setCanhotoVisible] = useState(false)
   const [canhotoPhoto, setCanhotoPhoto] = useState<string | null>(null)
-  const [checkInPhotos, setCheckInPhotos] = useState<Record<string, string | null>>({
-    frente: null,
-    esquerda: null,
-    traseira: null,
-    direita: null,
-  })
+  const [deliveryVisible, setDeliveryVisible] = useState(false)
+  const [deliveryCustomerId, setDeliveryCustomerId] = useState<string | null>(null)
+  const [deliveryPhotoUri, setDeliveryPhotoUri] = useState<string | null>(null)
+  const [deliveryCounts, setDeliveryCounts] = useState<Record<DeliveryBoxType, string>>(EMPTY_DELIVERY_COUNTS)
+  const [deliveryNotes, setDeliveryNotes] = useState('')
   const [returnBoxes, setReturnBoxes] = useState<Record<BoxType, string>>({
-    bandeja: '', caixotao: '', maloqueira: '', pregados: '',
+    bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '', pregados: '',
   })
+  const [returnCustomerId, setReturnCustomerId] = useState('')
+  const [returnCustomerSearch, setReturnCustomerSearch] = useState('')
+  const [returnNoPickupReason, setReturnNoPickupReason] = useState('')
   const turnScroll = useRef<ScrollViewInstance | null>(null)
   const canhotoSectionY = useRef(0)
   const statementSectionY = useRef(0)
 
   const reload = useCallback(async () => {
-    const [packageRow, accountRows, pickupRows, signatureRows, routeEnd, cached, pendingCount, stamp] = await Promise.all([
-      getActivePackage(db), getAccounts(db), getPickups(db), getSignatures(db), getRouteEnd(db), getCachedStatement(db),
-      pendingEventCount(db), db.getFirstAsync<{ atualizado_em: string }>('SELECT atualizado_em FROM sync_estado WHERE id = 1'),
+    const [packageRow, accountRows, returnCustomerRows, pickupRows, signatureRows, routeEnd, cached, pendingCount, pendingDeliveryIdsNow, stamp,
+      withoutBoxes, storeReturnRows] = await Promise.all([
+      getActivePackage(db), getAccounts(db), getReturnCustomers(db), getPickups(db), getSignatures(db), getRouteEnd(db), getCachedStatement(db),
+      pendingEventCount(db), pendingDeliveryCustomers(db), db.getFirstAsync<{ atualizado_em: string }>('SELECT atualizado_em FROM sync_estado WHERE id = 1'),
+      getDeliveriesWithoutBoxes(db), getStoreReturns(db),
     ])
+    setDeliveriesWithoutBoxes(withoutBoxes)
+    setStoreReturns(storeReturnRows)
     setAccounts(accountRows)
+    setReturnCustomers(returnCustomerRows)
     setPickups(pickupRows)
     setSignatures(signatureRows)
     setRouteEndId(routeEnd?.bubble_id ?? null)
     setPackageExpiry(packageRow?.expires_at ?? null)
     setPending(pendingCount)
+    setPendingDeliveryIds(pendingDeliveryIdsNow)
     setStatement(cached)
     setUpdatedAt(stamp?.atualizado_em ?? null)
   }, [db])
 
-  const pullNow = useCallback(async () => {
+  const pullNow = useCallback(async (silent = false) => {
+    lastPullAt.current = Date.now()
+    if (silent) {
+      // Atualização de fundo: não ocupa a tela; sem sinal, segue com o que já está no aparelho.
+      if (DEMO_MODE) return
+      try {
+        const pull = await api.pull(token)
+        await savePull(db, pull, token, await getDeviceId())
+        await api.statement(token).then((statement) => saveStatement(db, statement)).catch(() => undefined)
+        await reload()
+      } catch { /* sem conexão */ }
+      return
+    }
     setBusy(true)
     setNotice('Baixando o turno…')
     try {
@@ -355,6 +438,33 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     setSpeedVisible(true)
   }, [])
 
+  // GPS como na página: a cada 5 min. Com "Sempre" o Android coleta com o app fechado; senão, enquanto está aberto.
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined
+    void startGpsTracking().then((mode) => {
+      setGpsMode(mode)
+      if (mode !== 'em_uso') return
+      const tick = async () => {
+        if (AppState.currentState !== 'active') return
+        try {
+          if (await captureGpsNow() && !DEMO_MODE) await flushGpsQueue(db, token)
+        } catch { /* sem GPS ou sem sinal: tenta no próximo ciclo */ }
+      }
+      void tick()
+      timer = setInterval(() => void tick(), GPS_INTERVAL_MS)
+    }).catch(() => setGpsMode('negado'))
+    return () => { if (timer) clearInterval(timer) }
+  }, [db, token])
+
+  // Histórico para o offline: baixa o turno e o extrato de tempos em tempos e ao voltar para o app.
+  useEffect(() => {
+    const timer = setInterval(() => void pullNow(true), BACKGROUND_PULL_MS)
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && Date.now() - lastPullAt.current > BACKGROUND_PULL_MS) void pullNow(true)
+    })
+    return () => { clearInterval(timer); subscription.remove() }
+  }, [pullNow])
+
   useEffect(() => {
     if (!speedVisible) return
 
@@ -372,6 +482,32 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
       truckMotion.stop()
     }
   }, [speedVisible, speedTruckX])
+
+  const deliveryGroups = useMemo<DeliveryGroup[]>(() => {
+    const grouped = new Map<string, DeliveryGroup>()
+    for (const account of accounts) {
+      if (account.codigo_de_operacao !== 'S' || account.confirmacao_do_motorista || !account.cliente_id) continue
+      let group = grouped.get(account.cliente_id)
+      if (!group) {
+        group = {
+          clienteId: account.cliente_id,
+          cliente: account.cliente ?? 'Cliente sem nome',
+          rota: account.rota,
+          requiresStoreCode: false,
+          expected: { bandeja: 0, caixotao: 0, maloqueira: 0, outros: 0, isopor: 0, agua_de_coco: 0 },
+        }
+        grouped.set(account.cliente_id, group)
+      }
+      if (account.exige_codigo_loja) group.requiresStoreCode = true
+      let boxes: Record<string, number> = {}
+      try { boxes = account.caixas ? JSON.parse(account.caixas) as Record<string, number> : {} } catch { /* ignore malformed box cache */ }
+      for (const { id } of DELIVERY_BOX_TYPES) group.expected[id] += Number(boxes[id]) || 0
+    }
+    return [...grouped.values()].map((group) => ({
+      ...group,
+      expected: Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, Math.abs(group.expected[id])])) as Record<DeliveryBoxType, number>,
+    }))
+  }, [accounts])
 
   const syncNow = async () => {
     setBusy(true)
@@ -401,39 +537,44 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     } finally { setBusy(false) }
   }
 
-  const submitEvent = async (type: string, payload: Record<string, unknown>, confirmation: string) => {
+  const submitEvent = async (
+    type: string,
+    payload: Record<string, unknown>,
+    confirmation: string,
+    options?: { eventId?: string; file?: QueuedAttachment | QueuedAttachment[] },
+  ): Promise<boolean> => {
     const targetId = Object.values(payload).find((value): value is string => typeof value === 'string')
     if (targetId && await hasPendingAction(db, type, targetId)) {
       setNotice('Esta ação já está na fila de sincronização.')
-      return
+      return false
     }
     setBusy(true)
     setNotice('Salvando no aparelho…')
-    const id = Crypto.randomUUID()
+    const id = options?.eventId ?? Crypto.randomUUID()
     try {
-      await enqueueEvent(db, { id, type, occurredAt: new Date().toISOString(), payload })
+      await enqueueEvent(db, { id, type, occurredAt: new Date().toISOString(), payload }, options?.file)
       if (DEMO_MODE) {
         await applyLocalEvent(db, type, payload)
-        if (type === 'check_in') setCheckInDone(true)
-        if (type === 'check_out') setCheckOutDone(true)
         setNotice(`${confirmation} salvo localmente · modo demonstração (não enviado).`)
         await reload()
-        return
+        return true
       }
       await flushEventQueue(db, token)
       const state = await getEventState(db, id)
       if (state?.status === 'aceito' || state?.status === 'repetido') {
-        await applyLocalEvent(db, type, payload)
         setNotice(`${confirmation} · confirmado pelo servidor`)
       } else if (state?.status === 'recusado') {
-        setNotice(`O servidor recusou: ${state.motivo ?? 'motivo não informado'}`)
+        setNotice(reasonMessage(state.motivo))
       } else {
         setNotice(`${confirmation} · salvo no aparelho, aguardando sincronização`)
       }
+      if (state?.status === 'aceito' && state.motivo) setNotice(`${confirmation} · ${reasonMessage(state.motivo)}`)
       await reload()
+      return true
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Não foi possível registrar a ação.')
       await reload()
+      return false
     } finally { setBusy(false) }
   }
 
@@ -463,20 +604,177 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     } finally { setBusy(false); await reload() }
   }
 
-  const captureCheckInPhoto = async (view: keyof typeof checkInPhotos) => {
+  const captureDeliveryPhoto = async () => {
     const permission = await ImagePicker.requestCameraPermissionsAsync()
     if (permission.status !== 'granted') {
-      Alert.alert('Câmera', 'Autorize o uso da câmera para registrar a vistoria.')
+      Alert.alert('Câmera', 'Autorize o uso da câmera para fotografar a entrega.')
       return
     }
-    const result = await ImagePicker.launchCameraAsync({
-      mediaTypes: ['images'],
-      quality: 0.82,
-      cameraType: ImagePicker.CameraType.back,
-    })
-    if (!result.canceled && result.assets[0]?.uri) {
-      setCheckInPhotos((current) => ({ ...current, [view]: result.assets[0].uri }))
+    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.72, cameraType: ImagePicker.CameraType.back })
+    if (!result.canceled && result.assets[0]?.uri) setDeliveryPhotoUri(result.assets[0].uri)
+  }
+
+  const persistDeliveryPhoto = (sourceUri: string, fileId: string) => persistFile(sourceUri, fileId, 'foto', 'image/jpeg', 'jpg')
+
+  // Copia o arquivo para a pasta do app (sobrevive ao fechar) e guarda o hash para o envio conferir.
+  const persistFile = async (
+    sourceUri: string, fileId: string, type: QueuedFile['type'], contentType: string, extension: string,
+  ): Promise<QueuedAttachment> => {
+    const directory = new Directory(Paths.document, 'delivery-photos')
+    directory.create({ idempotent: true, intermediates: true })
+    const file = new File(directory, `${type}-${fileId}.${extension}`)
+    try {
+      await new File(sourceUri).copy(file)
+      if (file.size > 10 * 1024 * 1024) throw new Error('O arquivo passa do limite de 10 MB. Grave ou fotografe de novo.')
+      const digest = new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, await file.bytes()))
+      const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
+      return { id: fileId, type, contentType, localUri: file.uri, sha256 }
+    } catch (error) {
+      if (file.exists) file.delete()
+      throw error
     }
+  }
+
+  const saveDelivery = async () => {
+    const group = deliveryGroups.find((item) => item.clienteId === deliveryCustomerId)
+    if (!group) return setNotice('Não encontrei as entregas pendentes deste cliente. Atualize o turno.')
+    if (!deliveryPhotoUri) return setNotice('Tire uma foto para confirmar a entrega.')
+
+    const counted = Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, Number.parseInt(deliveryCounts[id], 10) || 0])) as Record<DeliveryBoxType, number>
+    const differences = Object.fromEntries(DELIVERY_BOX_TYPES
+      .filter(({ id }) => counted[id] !== group.expected[id])
+      .map(({ id }) => [id, counted[id]]))
+    if (Object.keys(differences).length && group.requiresStoreCode && !deliveryStoreCode.trim())
+      return setNotice('Para alterar a contagem deste cliente, informe o código da loja.')
+    const eventId = Crypto.randomUUID()
+    const fileId = Crypto.randomUUID()
+
+    setBusy(true)
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync()
+      if (permission.status !== 'granted') throw new Error('A localização é necessária para confirmar a entrega.')
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
+      const attachment = await persistDeliveryPhoto(deliveryPhotoUri, fileId)
+      const audio = deliveryAudioUri ? await persistFile(deliveryAudioUri, Crypto.randomUUID(), 'audio', 'audio/mp4', 'm4a') : null
+      setBusy(false)
+      const saved = await submitEvent('entrega_confirmada', {
+        cliente_id: group.clienteId,
+        conferido: differences,
+        observacoes: deliveryNotes.trim(),
+        codigo_loja: deliveryStoreCode.trim() || undefined,
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      }, 'Entrega', { eventId, file: audio ? [attachment, audio] : attachment })
+      if (saved) {
+        setDeliveryVisible(false)
+        setDeliveryCustomerId(null)
+        setDeliveryPhotoUri(null)
+        setDeliveryAudioUri(null)
+        setDeliveryStoreCode('')
+        setDeliveryNotes('')
+        setDeliveryCounts(EMPTY_DELIVERY_COUNTS)
+      } else {
+        for (const item of audio ? [attachment, audio] : [attachment]) if (new File(item.localUri).exists) new File(item.localUri).delete()
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Não foi possível preparar a confirmação da entrega.')
+    } finally { setBusy(false) }
+  }
+
+  // Áudio da entrega: o motorista grava um recado curto, enviado junto com a foto.
+  const toggleRecording = async () => {
+    try {
+      if (recording) {
+        await recorder.stop()
+        setRecording(false)
+        if (recorder.uri) setDeliveryAudioUri(recorder.uri)
+        return
+      }
+      const permission = await requestRecordingPermissionsAsync()
+      if (!permission.granted) return Alert.alert('Microfone', 'Autorize o microfone para gravar o áudio da entrega.')
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true })
+      await recorder.prepareToRecordAsync()
+      recorder.record()
+      setDeliveryAudioUri(null)
+      setRecording(true)
+    } catch (error) {
+      setRecording(false)
+      setNotice(error instanceof Error ? error.message : 'Não foi possível gravar o áudio.')
+    }
+  }
+
+  // Posição para eventos em que a página registra onde o motorista estava; sem GPS o evento segue sem ela.
+  const currentPosition = async () => {
+    try {
+      const permission = await Location.getForegroundPermissionsAsync()
+      if (permission.status !== 'granted') return {}
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
+      return { latitude: position.coords.latitude, longitude: position.coords.longitude }
+    } catch { return {} }
+  }
+
+  // Seta da lista: cliente com canhoto do dia e sem saída de caixas. Sem foto, como na página.
+  const confirmWithoutBoxes = async (clienteId: string, cliente: string | null) => {
+    const position = await currentPosition()
+    if (!('latitude' in position)) return setNotice('Ative a localização para confirmar a entrega.')
+    await submitEvent('entrega_confirmada', { cliente_id: clienteId, conferido: {}, observacoes: '', ...position }, `Entrega ${cliente ?? ''}`.trim())
+  }
+
+  const openStoreReturn = (clienteId: string, caixas: string | null) => {
+    let boxes: Record<string, number> = {}
+    try { boxes = caixas ? JSON.parse(caixas) as Record<string, number> : {} } catch { /* sem caixas */ }
+    setStoreReturnCounts(Object.fromEntries(STORE_RETURN_BOX_TYPES.map(({ id }) => [id, String(Math.abs(Number(boxes[id]) || 0))])) as Record<StoreReturnBoxType, string>)
+    setStoreReturnCustomerId(clienteId)
+  }
+
+  // "Confirme o Retorno" da página: o motorista confere o que a loja lançou.
+  const saveStoreReturn = async () => {
+    if (!storeReturnCustomerId) return
+    const conferido = Object.fromEntries(STORE_RETURN_BOX_TYPES.map(({ id }) => [id, Number.parseInt(storeReturnCounts[id], 10) || 0]))
+    const saved = await submitEvent('retorno_loja_confirmado', { cliente_id: storeReturnCustomerId, conferido, ...await currentPosition() }, 'Retorno da loja')
+    if (saved) setStoreReturnCustomerId(null)
+  }
+
+  const resetCanhoto = () => {
+    setCanhotoVisible(false)
+    setCanhotoPhoto(null)
+    setCanhotoCode('')
+    setCanhotoSignatureId(null)
+    setCanhotoInvoice(null)
+  }
+
+  // Leitor da página: canhoto escolhido pelo código do cliente, ou nota e CNPJ lidos da chave da NF-e; sempre com foto.
+  const saveCanhoto = async () => {
+    if (!canhotoPhoto) return setNotice('Fotografe o canhoto assinado.')
+    if (!canhotoSignatureId && !canhotoInvoice) return setNotice('Escolha o canhoto na lista ou leia o código da nota.')
+    const eventId = Crypto.randomUUID()
+    const attachment = await persistDeliveryPhoto(canhotoPhoto, Crypto.randomUUID())
+    const saved = await submitEvent('canhoto_fotografado', {
+      controle_assinatura_id: canhotoSignatureId ?? '',
+      nota: canhotoSignatureId ? '' : canhotoInvoice?.nota ?? '',
+      cnpj_emissor: canhotoSignatureId ? '' : canhotoInvoice?.cnpj ?? '',
+      ...await currentPosition(),
+    }, 'Canhoto', { eventId, file: attachment })
+    if (saved) resetCanhoto()
+    else if (new File(attachment.localUri).exists) new File(attachment.localUri).delete()
+  }
+
+  // A página marca o aviso de vencimento da carteira ao abrir o registro de retorno.
+  const openReturn = async () => {
+    const notice = await getDueLicenseNotice(db)
+    if (notice) {
+      const due = notice.data_de_validade ? new Date(notice.data_de_validade).toLocaleDateString('pt-BR') : 'em breve'
+      Alert.alert('Carteira de motorista', `Sua CNH vence em ${due}. Providencie a renovação.`, [{
+        text: 'Entendi',
+        onPress: () => void submitEvent('aviso_carteira_lido', { validade_carteira_id: notice.bubble_id, aviso: notice.aviso }, 'Aviso da carteira'),
+      }])
+    }
+    setReturnVisible(true)
+  }
+
+  const closeRoute = async () => {
+    if (!routeEndId) return
+    await submitEvent('rota_encerrada', { fim_de_rota_id: routeEndId, encerrada_em: new Date().toISOString(), ...await currentPosition() }, 'Fim de rota')
   }
 
   const showStatement = async () => {
@@ -500,31 +798,56 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
     } finally { setBusy(false) }
   }
 
-  const saveDemoReturn = async () => {
+  const saveReturn = async () => {
+    if (!returnCustomerId) {
+      setNotice('Selecione o cliente do retorno.')
+      return
+    }
     const quantities = Object.fromEntries(
       BOX_TYPES.map(({ id }) => [id, Number.parseInt(returnBoxes[id], 10) || 0]),
     ) as Record<BoxType, number>
     const boxes = Object.fromEntries(Object.entries(quantities).filter(([, quantity]) => quantity > 0))
-    if (!Object.keys(boxes).length) {
-      Alert.alert('Retorno de caixas', 'Informe pelo menos uma quantidade maior que zero.')
+    const noPickupReason = returnNoPickupReason.trim()
+    if (!Object.keys(boxes).length && !noPickupReason) {
+      setNotice('Informe ao menos uma quantidade ou o motivo de não coleta.')
       return
     }
 
     setBusy(true)
     try {
-      const id = await createLocalReturn(db, boxes)
-      setReturnVisible(false)
-      setReturnBoxes({ bandeja: '', caixotao: '', maloqueira: '', pregados: '' })
-      await reload()
-      setNotice(`Retorno ${id} salvo somente no aparelho · modo demonstração.`)
+      const permission = await Location.requestForegroundPermissionsAsync()
+      if (permission.status !== 'granted') throw new Error('A localização é necessária para registrar o retorno.')
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
+      setBusy(false)
+      const saved = await submitEvent('retorno_registrado', {
+        cliente_id: returnCustomerId,
+        caixas: boxes,
+        motivo_nao_coleta: noPickupReason,
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      }, 'Retorno')
+      if (saved) {
+        setReturnVisible(false)
+        setReturnBoxes(Object.fromEntries(BOX_TYPES.map(({ id }) => [id, ''])) as Record<BoxType, string>)
+        setReturnCustomerId('')
+        setReturnCustomerSearch('')
+        setReturnNoPickupReason('')
+      }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Não foi possível salvar o retorno local.')
+      setNotice(error instanceof Error ? error.message : 'Não foi possível obter a localização do retorno.')
     } finally {
       setBusy(false)
     }
   }
 
   const packageIsExpired = useMemo(() => !packageExpiry || new Date(packageExpiry) <= new Date(), [packageExpiry])
+  const selectedReturnCustomer = returnCustomers.find((customer) => customer.cliente_id === returnCustomerId)
+  const filteredReturnCustomers = returnCustomers.filter((customer) => {
+    const query = returnCustomerSearch.trim().toLocaleLowerCase('pt-BR')
+    return !query || `${customer.nome ?? ''} ${customer.codigo ?? ''}`.toLocaleLowerCase('pt-BR').includes(query)
+  }).slice(0, 80)
+  const selectedDelivery = deliveryGroups.find((group) => group.clienteId === deliveryCustomerId)
+  const pendingDeliverySet = useMemo(() => new Set(pendingDeliveryIds), [pendingDeliveryIds])
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -559,35 +882,31 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
       {tab === 'turno' ? (
         <ScrollView ref={turnScroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Pressable
-            onPress={() => DEMO_MODE
-              ? setReturnVisible(true)
-              : setNotice('A criação de um novo movimento E depende da conclusão da regra B1 no backend.')}
+            onPress={() => void openReturn()}
             style={({ pressed }) => [styles.hero, pressed && styles.pressed]}
           >
             <View style={styles.heroTextWrap}>
               <Text style={styles.heroEyebrow}>ROTINA DO MOTORISTA</Text>
               <Text style={styles.heroTitle}>Registrar retorno de caixas</Text>
-              <Text style={styles.heroSubtitle}>{DEMO_MODE ? 'Toque para lançar um retorno neste aparelho.' : 'A criação de novos movimentos está pendente no backend.'}</Text>
+              <Text style={styles.heroSubtitle}>Selecione o cliente, informe as caixas e registre a localização.</Text>
             </View>
             <Floating3DImage source={ICONS.hero} style={styles.heroImage} />
           </Pressable>
 
           <View style={styles.quickRow}>
             <QuickAction
-              label="Check-in / saída"
-              icon="location-outline"
+              label="Atualizar turno"
+              icon="refresh-outline"
               artwork={ICONS.pin}
-              badge={DEMO_MODE ? checkInDone && checkOutDone ? 'Concluído' : checkInDone || checkOutDone ? 'Ação parcial' : 'Abrir ações' : 'API pendente'}
-              disabled={false}
-              onPress={() => DEMO_MODE
-                ? setCheckInVisible(true)
-                : setNotice('Check-in e check-out ainda aguardam o evento B5 da API.')}
+              badge={updatedAt ? `às ${new Date(updatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Baixar'}
+              disabled={busy}
+              onPress={() => void pullNow()}
             />
             <QuickAction
               label="Canhotos"
               icon="document-text-outline"
               artwork={ICONS.checklist}
-              badge={DEMO_MODE ? 'Ver pendentes' : 'API pendente'}
+              badge={signatures.length ? `${signatures.length} pendente(s)` : 'Ler canhoto'}
               disabled={false}
               onPress={() => setCanhotoVisible(true)}
             />
@@ -597,26 +916,44 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
               artwork={ICONS.truck}
               badge={routeEndId ? undefined : 'Concluído'}
               disabled={!routeEndId}
-              onPress={() => routeEndId && void submitEvent('rota_encerrada', { fim_de_rota_id: routeEndId, encerrada_em: new Date().toISOString() }, 'Fim de rota')}
+              onPress={() => void closeRoute()}
             />
           </View>
 
           <SectionHeading title="Entregas do turno" icon="cube-outline" artwork={ICONS.boxes} />
-          {accounts.filter((item) => !item.confirmacao_do_motorista).length === 0 ? <EmptyCard text="Nenhuma entrega pendente foi encontrada no pacote do turno." /> :
-            accounts.filter((item) => !item.confirmacao_do_motorista).map((account) => (
-              <Card key={account.bubble_id} style={styles.listCard}>
+          {deliveryGroups.length === 0 ? <EmptyCard text="Nenhuma entrega pendente foi encontrada no pacote do turno." /> :
+            deliveryGroups.map((group) => (
+              <Card key={group.clienteId} style={styles.listCard}>
                 <View style={styles.cardTitleRow}>
                   <View style={styles.smallIcon}><Ionicons name="storefront-outline" size={18} color={COLORS.brandDark} /></View>
-                  <View style={styles.flex}><Text style={styles.cardTitle}>{account.cliente ?? 'Cliente sem nome'}</Text><Text style={styles.cardMeta}>Rota · {account.rota ?? 'não informada'}</Text></View>
+                  <View style={styles.flex}><Text style={styles.cardTitle}>{group.cliente}</Text><Text style={styles.cardMeta}>Rota · {group.rota ?? 'não informada'}</Text></View>
                 </View>
-                <Text style={styles.cardMeta}>Movimento {account.bubble_id}</Text>
-                <ActionButton label="Confirmar entrega" icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired} onPress={() => {
-                  let boxes: Record<string, number> = {}
-                  try { boxes = account.caixas ? JSON.parse(account.caixas) as Record<string, number> : {} } catch { /* empty box set */ }
-                  void submitEvent('entrega_confirmada', { conta_corrente_id: account.bubble_id, caixas: boxes }, 'Entrega')
+                <Text style={styles.cardMeta}>Contagem esperada das saídas pendentes:</Text>
+                <View style={styles.boxGrid}>{DELIVERY_BOX_TYPES.filter(({ id }) => group.expected[id] > 0).map(({ id, label }) => <Metric key={id} label={label} value={group.expected[id]} compact />)}</View>
+                {pendingDeliverySet.has(group.clienteId) && <Text style={styles.cardMeta}>{DEMO_MODE ? 'Entrega salva no aparelho · modo demonstração (não enviada).' : 'Entrega e foto aguardam sincronização.'}</Text>}
+                <ActionButton label={pendingDeliverySet.has(group.clienteId) ? 'Entrega já registrada' : 'Conferir e confirmar entrega'} icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired || pendingDeliverySet.has(group.clienteId)} onPress={() => {
+                  setDeliveryCustomerId(group.clienteId)
+                  setDeliveryCounts(Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, String(group.expected[id])])) as Record<DeliveryBoxType, string>)
+                  setDeliveryPhotoUri(null)
+                  setDeliveryNotes('')
+                  setDeliveryVisible(true)
                 }} />
               </Card>
             ))}
+
+          {deliveriesWithoutBoxes.length > 0 && <SectionHeading title="Entregas sem caixas" icon="arrow-forward-circle-outline" artwork={ICONS.canhoto} />}
+          {deliveriesWithoutBoxes.map((item) => (
+            <Card key={`sem-caixas-${item.cliente_id}`} style={styles.listCard}>
+              <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente sem nome'}</Text>
+              <Text style={styles.cardMeta}>{item.notas} nota(s) do dia · sem saída de caixas</Text>
+              <ActionButton
+                label={pendingDeliverySet.has(item.cliente_id) ? 'Entrega já registrada' : 'Confirmar entrega'}
+                icon="arrow-forward-circle-outline"
+                disabled={busy || packageIsExpired || pendingDeliverySet.has(item.cliente_id)}
+                onPress={() => void confirmWithoutBoxes(item.cliente_id, item.cliente)}
+              />
+            </Card>
+          ))}
 
           <SectionHeading title="Recolhimentos" icon="archive-outline" artwork={ICONS.cash} />
           {pickups.length === 0 ? <EmptyCard text="Nenhum recolhimento pendente no pacote." /> : pickups.map((pickup) => (
@@ -627,35 +964,40 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
             </Card>
           ))}
 
-          <SectionHeading title="Retornos já lançados" icon="return-down-back-outline" artwork={ICONS.boxes} />
-          {accounts.filter((item) => item.confirmacao_do_motorista && !item.confirmacao_de_retorno).length === 0
-            ? <EmptyCard text="Não há movimentos existentes aguardando confirmação de retorno." />
-            : accounts.filter((item) => item.confirmacao_do_motorista && !item.confirmacao_de_retorno).map((account) => (
-              <Card key={`retorno-${account.bubble_id}`} style={styles.listCard}>
-                <Text style={styles.cardTitle}>{account.cliente ?? 'Cliente sem nome'}</Text>
-                <Text style={styles.cardMeta}>Confirma o retorno em um movimento existente. A criação de novo movimento E permanece pendente (B1).</Text>
-                <ActionButton label="Confirmar retorno existente" icon="checkmark-circle-outline" disabled={busy || packageIsExpired} onPress={() => {
-                  let boxes: Record<string, number> = {}
-                  try { boxes = account.caixas ? JSON.parse(account.caixas) as Record<string, number> : {} } catch { /* empty box set */ }
-                  void submitEvent('retorno_caixa', { conta_corrente_id: account.bubble_id, caixas: boxes }, 'Retorno')
-                }} />
+          <SectionHeading title="Retornos lançados pela loja" icon="return-down-back-outline" artwork={ICONS.boxes} />
+          {storeReturns.length === 0
+            ? <EmptyCard text="Nenhum retorno da loja aguardando sua conferência." />
+            : storeReturns.map((item) => (
+              <Card key={`loja-${item.cliente_id}`} style={styles.listCard}>
+                <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente sem nome'}</Text>
+                <Text style={styles.cardMeta}>A loja lançou este retorno. Confira as caixas antes de levar.</Text>
+                <ActionButton label="Conferir retorno" icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired}
+                  onPress={() => openStoreReturn(item.cliente_id, item.caixas)} />
               </Card>
             ))}
 
           <View onLayout={(event) => { canhotoSectionY.current = event.nativeEvent.layout.y }}>
             <SectionHeading title="Canhotos pendentes" icon="receipt-outline" artwork={ICONS.checklist} />
           </View>
-          {signatures.length === 0 ? <EmptyCard text="Nenhum canhoto pendente no pacote." /> : signatures.map((item) => (
+          {signatures.length === 0 ? <EmptyCard text="Nenhum canhoto pendente no pacote." /> : signatures.slice(0, 30).map((item) => (
             <Card key={item.bubble_id} style={styles.listCard}>
               <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente'} · Nota {item.numero_do_documento ?? item.nota ?? '—'}</Text>
-              <Text style={styles.cardMeta}>A confirmação simples está disponível. Foto e fluxo de leitor continuam pendentes (B7).</Text>
-              <ActionButton label="Marcar entregue" icon="checkmark-done-outline" artwork={ICONS.canhoto} disabled={busy || packageIsExpired} onPress={() => void submitEvent('canhoto_entregue', { controle_assinatura_id: item.bubble_id }, 'Canhoto')} />
+              <Text style={styles.cardMeta}>Código do cliente {item.codigo_cliente ?? '—'}</Text>
+              <ActionButton label="Fotografar canhoto" icon="camera-outline" artwork={ICONS.canhoto} disabled={busy || packageIsExpired} onPress={() => {
+                setCanhotoCode(item.codigo_cliente ?? '')
+                setCanhotoSignatureId(item.bubble_id)
+                setCanhotoVisible(true)
+              }} />
             </Card>
           ))}
 
           <SectionHeading title="Localização" icon="navigate-outline" artwork={ICONS.pin} />
           <Card style={styles.listCard}>
-            <Text style={styles.cardMeta}>Um ponto será guardado no SQLite e enviado como lote. O registro de placa ainda não está incluído na API (B6).</Text>
+            <Text style={styles.cardMeta}>{gpsMode === 'sempre'
+              ? 'Rota registrada a cada 5 minutos, mesmo com o app fechado.'
+              : gpsMode === 'em_uso'
+                ? 'Rota registrada a cada 5 minutos enquanto o app está aberto. Para registrar com o app fechado, permita a localização "o tempo todo".'
+                : 'Localização desativada: a rota não está sendo registrada.'}</Text>
             <ActionButton label="Registrar ponto GPS" icon="locate-outline" artwork={ICONS.pin} disabled={busy || packageIsExpired} busy={busy} onPress={() => void captureLocation()} />
           </Card>
 
@@ -736,86 +1078,192 @@ function HomeScreen({ token, driverName, onLogout }: { token: string; driverName
         </View>
       </Modal>
 
-      <Modal visible={canhotoVisible} transparent animationType="fade" onRequestClose={() => setCanhotoVisible(false)}>
-        <ModalFrame title="Leitor de nota / canhoto" onClose={() => setCanhotoVisible(false)}>
-          <CanhotoScanner photo={canhotoPhoto} onPhoto={(uri) => setCanhotoPhoto(uri)} />
+      <Modal visible={deliveryVisible} transparent animationType="fade" onRequestClose={() => setDeliveryVisible(false)}>
+        <ModalFrame title="Confirmar entrega" onClose={() => setDeliveryVisible(false)}>
+          <Text style={styles.cardTitle}>{selectedDelivery?.cliente ?? 'Cliente'}</Text>
+          <Text style={styles.cardMeta}>Confira as quantidades recebidas e fotografe a entrega. A divergência será calculada em relação às saídas pendentes.</Text>
+          <Text style={[styles.fieldLabel, styles.fieldGap]}>Contagem recebida</Text>
+          {DELIVERY_BOX_TYPES.map(({ id, label }) => (
+            <View key={id} style={styles.quantityRow}>
+              <View style={styles.flex}>
+                <Text style={styles.cardTitle}>{label}</Text>
+                <Text style={styles.cardMeta}>Esperado: {selectedDelivery?.expected[id] ?? 0}</Text>
+              </View>
+              <TextInput
+                accessibilityLabel={`Contagem recebida de ${label}`}
+                value={deliveryCounts[id]}
+                onChangeText={(value) => setDeliveryCounts((current) => ({ ...current, [id]: value.replace(/[^0-9]/g, '').slice(0, 6) }))}
+                keyboardType="number-pad"
+                maxLength={6}
+                placeholder="0"
+                style={styles.quantityInput}
+              />
+            </View>
+          ))}
+          <Text style={[styles.fieldLabel, styles.fieldGap]}>Observações</Text>
+          <TextInput
+            accessibilityLabel="Observações da entrega"
+            value={deliveryNotes}
+            onChangeText={setDeliveryNotes}
+            placeholder="Opcional"
+            multiline
+            style={[styles.input, styles.returnReasonInput]}
+          />
+          {selectedDelivery?.requiresStoreCode && <>
+            <Text style={[styles.fieldLabel, styles.fieldGap]}>Código da loja · obrigatório para alterar a contagem</Text>
+            <TextInput accessibilityLabel="Código da loja" value={deliveryStoreCode} onChangeText={setDeliveryStoreCode}
+              placeholder="Peça ao responsável da loja" autoCapitalize="none" style={styles.input} />
+          </>}
+          <Text style={[styles.fieldLabel, styles.fieldGap]}>Áudio · opcional</Text>
+          <ActionButton
+            label={recording ? 'Parar gravação' : deliveryAudioUri ? 'Gravar de novo' : 'Gravar áudio da entrega'}
+            icon={recording ? 'stop-circle-outline' : 'mic-outline'}
+            disabled={busy}
+            onPress={() => void toggleRecording()}
+          />
+          {!!deliveryAudioUri && !recording && <Text style={styles.cardMeta}>Áudio gravado · vai junto com a entrega.</Text>}
+          <Text style={[styles.fieldLabel, styles.fieldGap]}>Foto da entrega · obrigatória</Text>
+          {deliveryPhotoUri ? <Image source={{ uri: deliveryPhotoUri }} resizeMode="cover" style={styles.deliveryPhotoPreview} /> : (
+            <View style={styles.deliveryPhotoPlaceholder}>
+              <Ionicons name="camera-outline" size={26} color={COLORS.brandDark} />
+              <Text style={styles.cardMeta}>A foto será mantida no aparelho até sincronizar.</Text>
+            </View>
+          )}
+          <ActionButton label={deliveryPhotoUri ? 'Tirar outra foto' : 'Fotografar entrega'} icon="camera-outline" onPress={() => void captureDeliveryPhoto()} disabled={busy} />
+          <ActionButton label="Registrar entrega" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || !deliveryPhotoUri || packageIsExpired} onPress={() => void saveDelivery()} />
+          {packageIsExpired && <Text style={styles.cardMeta}>Atualize o turno antes de confirmar a entrega.</Text>}
+        </ModalFrame>
+      </Modal>
+
+      <Modal visible={canhotoVisible} transparent animationType="fade" onRequestClose={resetCanhoto}>
+        <ModalFrame title="Canhoto" onClose={resetCanhoto}>
+          <Text style={styles.cardMeta}>Leia o código de barras ou o QR da nota, ou escolha o canhoto pelo código do cliente. Depois fotografe o canhoto assinado.</Text>
+          <CanhotoScanner
+            photo={canhotoPhoto}
+            onPhoto={(uri) => setCanhotoPhoto(uri)}
+            onScanned={(data) => {
+              const invoice = readInvoiceKey(data)
+              if (!invoice) return Alert.alert('Código', 'Não encontrei a chave da nota neste código. Escolha o canhoto pelo código do cliente.')
+              setCanhotoInvoice(invoice)
+              setCanhotoSignatureId(null)
+            }}
+          />
+          {!!canhotoInvoice && <Text style={styles.cardTitle}>Nota {canhotoInvoice.nota} · CNPJ {canhotoInvoice.cnpj}</Text>}
+          <Text style={[styles.fieldLabel, styles.fieldGap]}>Código do cliente</Text>
+          <TextInput accessibilityLabel="Código do cliente" value={canhotoCode}
+            onChangeText={(value) => { setCanhotoCode(value); setCanhotoSignatureId(null) }}
+            placeholder="Ex.: CL000500" autoCapitalize="characters" style={styles.input} />
+          {canhotoCode.trim().length >= 3 && signatures
+            .filter((item: SignatureRow) => (item.codigo_cliente ?? '').toUpperCase().includes(canhotoCode.trim().toUpperCase()))
+            .slice(0, 20)
+            .map((item: SignatureRow) => (
+              <Pressable key={item.bubble_id} onPress={() => { setCanhotoSignatureId(item.bubble_id); setCanhotoInvoice(null) }}
+                style={[styles.returnCustomerOption, canhotoSignatureId === item.bubble_id && styles.returnCustomerSelected]}>
+                <Ionicons name={canhotoSignatureId === item.bubble_id ? 'checkmark-circle' : 'document-text-outline'} size={18} color={COLORS.brandDark} />
+                <View style={styles.flex}>
+                  <Text style={styles.cardTitle}>Nota {item.numero_do_documento ?? item.nota ?? '—'}</Text>
+                  <Text style={styles.cardMeta}>{item.cliente ?? 'Cliente'}</Text>
+                </View>
+              </Pressable>
+            ))}
           {!!canhotoPhoto && <Image source={{ uri: canhotoPhoto }} resizeMode="cover" style={styles.canhotoPreview} />}
-          <Text style={styles.fieldLabel}>Código da nota</Text>
-          <TextInput placeholder="Leia o QR Code ou informe o código" style={styles.input} />
           <ActionButton
             label="Registrar canhoto"
             icon="document-text-outline"
             artwork={ICONS.canhoto}
-            disabled={!canhotoPhoto}
-            onPress={() => {
-              setCanhotoVisible(false)
-              setCanhotoPhoto(null)
-              setNotice('Canhoto registrado localmente · aguardando sincronização.')
-            }}
+            busy={busy}
+            disabled={busy || !canhotoPhoto || (!canhotoSignatureId && !canhotoInvoice) || packageIsExpired}
+            onPress={() => void saveCanhoto()}
           />
         </ModalFrame>
       </Modal>
 
-      <Modal visible={checkInVisible} transparent animationType="fade" onRequestClose={() => setCheckInVisible(false)}>
-        <ModalFrame title="Check-in / vistoria do veículo" onClose={() => setCheckInVisible(false)}>
-          <Floating3DImage source={ICONS.truck} style={styles.modalArtwork} />
-          <Text style={styles.cardMeta}>Capture as quatro vistas antes de registrar a chegada.</Text>
-          {([
-            ['frente', 'Frente'],
-            ['esquerda', 'Lateral esquerda'],
-            ['traseira', 'Traseira'],
-            ['direita', 'Lateral direita'],
-          ] as [keyof typeof checkInPhotos, string][]).map(([key, label]) => (
-            <Pressable key={key} onPress={() => void captureCheckInPhoto(key)} style={styles.photoSlot}>
-              {checkInPhotos[key]
-                ? <Image source={{ uri: checkInPhotos[key]! }} resizeMode="cover" style={styles.photoPreview} />
-                : <View style={styles.photoPlaceholder}><Ionicons name="camera-outline" size={24} color={COLORS.brandDark} /><Text style={styles.photoLabel}>{label}</Text></View>}
-              <View style={[styles.photoStatus, checkInPhotos[key] && styles.photoStatusDone]}>
-                <Ionicons name={checkInPhotos[key] ? 'checkmark' : 'camera'} size={14} color="#fff" />
-              </View>
-            </Pressable>
+      <Modal visible={!!storeReturnCustomerId} transparent animationType="fade" onRequestClose={() => setStoreReturnCustomerId(null)}>
+        <ModalFrame title="Confirme o retorno" onClose={() => setStoreReturnCustomerId(null)}>
+          <Text style={styles.cardTitle}>{storeReturns.find((item) => item.cliente_id === storeReturnCustomerId)?.cliente ?? 'Cliente'}</Text>
+          <Text style={styles.cardMeta}>Os números vêm do que a loja lançou. Corrija se contar diferente: a diferença vira divergência.</Text>
+          {STORE_RETURN_BOX_TYPES.map(({ id, label }) => (
+            <View key={id} style={styles.quantityRow}>
+              <Text style={styles.cardTitle}>{label}</Text>
+              <TextInput
+                accessibilityLabel={`Quantidade conferida de ${label}`}
+                value={storeReturnCounts[id]}
+                onChangeText={(value) => setStoreReturnCounts((current) => ({ ...current, [id]: value.replace(/[^0-9]/g, '').slice(0, 6) }))}
+                keyboardType="number-pad"
+                maxLength={6}
+                placeholder="0"
+                style={styles.quantityInput}
+              />
+            </View>
           ))}
-          <ActionButton
-            label={checkInDone ? 'Check-in registrado' : 'Registrar check-in'}
-            icon="log-in-outline"
-            artwork={ICONS.pin}
-            disabled={busy || checkInDone || Object.values(checkInPhotos).some((uri) => !uri)}
-            onPress={() => {
-              setCheckInVisible(false)
-              void submitEvent('check_in', { fim_de_rota_id: routeEndId, fotos: Object.keys(checkInPhotos).length, ocorrido_em: new Date().toISOString() }, 'Check-in')
-            }}
-          />
-          <ActionButton
-            label={checkOutDone ? 'Saída registrada' : 'Registrar saída'}
-            icon="log-out-outline"
-            artwork={ICONS.truck}
-            disabled={busy || checkOutDone}
-            onPress={() => {
-              setCheckInVisible(false)
-              void submitEvent('check_out', { fim_de_rota_id: routeEndId, ocorrido_em: new Date().toISOString() }, 'Saída')
-            }}
-          />
+          <ActionButton label="Concluir" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || packageIsExpired} onPress={() => void saveStoreReturn()} />
         </ModalFrame>
       </Modal>
 
       <Modal visible={returnVisible} transparent animationType="fade" onRequestClose={() => setReturnVisible(false)}>
         <ModalFrame title="Registrar retorno de caixas" onClose={() => setReturnVisible(false)}>
           <Floating3DImage source={ICONS.boxes} style={styles.modalArtwork} />
-          <Text style={styles.cardMeta}>Informe as quantidades. O lançamento ficará somente no banco local de demonstração.</Text>
+          <Text style={styles.cardMeta}>O retorno será salvo na fila do aparelho e enviado quando houver conexão. A localização é obrigatória.</Text>
+          <Text style={styles.fieldLabel}>Cliente</Text>
+          <TextInput
+            accessibilityLabel="Buscar cliente para retorno"
+            value={returnCustomerSearch}
+            onChangeText={(value) => { setReturnCustomerSearch(value); setReturnCustomerId('') }}
+            placeholder="Buscar por nome ou código"
+            style={styles.input}
+          />
+          {selectedReturnCustomer ? (
+            <Pressable onPress={() => setReturnCustomerId('')} style={[styles.returnCustomerOption, styles.returnCustomerSelected]}>
+              <Ionicons name="checkmark-circle" size={19} color={COLORS.brandDark} />
+              <View style={styles.flex}>
+                <Text style={styles.cardTitle}>{selectedReturnCustomer.nome ?? 'Cliente sem nome'}</Text>
+                {!!selectedReturnCustomer.codigo && <Text style={styles.cardMeta}>{selectedReturnCustomer.codigo}</Text>}
+              </View>
+              <Text style={styles.returnChange}>Alterar</Text>
+            </Pressable>
+          ) : returnCustomers.length === 0 ? (
+            <Text style={styles.cardMeta}>Nenhum cliente de retorno no pacote. Atualize o turno quando estiver conectado.</Text>
+          ) : (
+            <View style={styles.returnCustomerList}>
+              {filteredReturnCustomers.map((customer) => (
+                <Pressable key={customer.cliente_id} onPress={() => { setReturnCustomerId(customer.cliente_id); setReturnCustomerSearch(customer.nome ?? customer.codigo ?? '') }} style={styles.returnCustomerOption}>
+                  <Ionicons name="business-outline" size={18} color={COLORS.brandDark} />
+                  <View style={styles.flex}>
+                    <Text style={styles.cardTitle}>{customer.nome ?? 'Cliente sem nome'}</Text>
+                    {!!customer.codigo && <Text style={styles.cardMeta}>{customer.codigo}</Text>}
+                  </View>
+                </Pressable>
+              ))}
+              {filteredReturnCustomers.length === 0 && <Text style={styles.cardMeta}>Nenhum cliente corresponde à busca.</Text>}
+              {filteredReturnCustomers.length === 80 && <Text style={styles.cardMeta}>Refine a busca para ver outros clientes.</Text>}
+            </View>
+          )}
+          <Text style={[styles.fieldLabel, styles.fieldGap]}>Quantidades</Text>
           {BOX_TYPES.map(({ id, label }) => (
             <View key={id} style={styles.quantityRow}>
               <Text style={styles.cardTitle}>{label}</Text>
               <TextInput
                 accessibilityLabel={`Quantidade de ${label}`}
                 value={returnBoxes[id]}
-                onChangeText={(value) => setReturnBoxes((current) => ({ ...current, [id]: value.replace(/[^0-9]/g, '') }))}
+                onChangeText={(value) => setReturnBoxes((current) => ({ ...current, [id]: value.replace(/[^0-9]/g, '').slice(0, 6) }))}
                 keyboardType="number-pad"
+                maxLength={6}
                 placeholder="0"
                 style={styles.quantityInput}
               />
             </View>
           ))}
-          <ActionButton label="Salvar retorno local" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy} onPress={() => void saveDemoReturn()} />
+          <Text style={[styles.fieldLabel, styles.fieldGap]}>Motivo de não coleta (se aplicável)</Text>
+          <TextInput
+            accessibilityLabel="Motivo de não coleta"
+            value={returnNoPickupReason}
+            onChangeText={setReturnNoPickupReason}
+            placeholder="Informe o motivo quando não houver caixas"
+            multiline
+            style={[styles.input, styles.returnReasonInput]}
+          />
+          <ActionButton label="Registrar retorno" icon="checkmark-circle-outline" artwork={ICONS.boxes} busy={busy} disabled={busy || !returnCustomerId || packageIsExpired} onPress={() => void saveReturn()} />
+          {packageIsExpired && <Text style={styles.cardMeta}>Atualize o turno antes de registrar um retorno.</Text>}
         </ModalFrame>
       </Modal>
     </SafeAreaView>
@@ -877,7 +1325,7 @@ function StatementScreen({ statement, busy, notice, demo, onReload }: { statemen
   )
 }
 
-function CanhotoScanner({ photo, onPhoto }: { photo: string | null; onPhoto: (uri: string) => void }) {
+function CanhotoScanner({ photo, onPhoto, onScanned }: { photo: string | null; onPhoto: (uri: string) => void; onScanned: (data: string) => void }) {
   const [permission, requestPermission] = useCameraPermissions()
   const [scanned, setScanned] = useState(false)
 
@@ -909,7 +1357,7 @@ function CanhotoScanner({ photo, onPhoto }: { photo: string | null; onPhoto: (ur
         barcodeScannerSettings={{ barcodeTypes: ['qr', 'ean13', 'ean8', 'code128', 'code39'] }}
         onBarcodeScanned={scanned ? undefined : ({ data }) => {
           setScanned(true)
-          Alert.alert('Código localizado', data)
+          onScanned(data)
         }}
       />
       <View style={styles.scannerFrame} />
@@ -1170,25 +1618,35 @@ const styles = StyleSheet.create({
   modalContent: { flexShrink: 1 },
   modalClose: { width: 36, height: 36, borderRadius: 18, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' },
   modalArtwork: { width: 92, height: 82, alignSelf: 'center', marginVertical: 4 },
+  returnCustomerList: { maxHeight: 210, marginTop: 6, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, paddingHorizontal: 10 },
+  returnCustomerOption: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line, paddingVertical: 7 },
+  returnCustomerSelected: { marginTop: 7, paddingHorizontal: 10, borderRadius: 13, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white },
+  returnChange: { color: COLORS.brandDark, fontSize: 11, fontWeight: '800' },
+  returnReasonInput: { height: 76, paddingTop: 12, textAlignVertical: 'top' },
+  deliveryPhotoPlaceholder: { height: 132, borderRadius: 16, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center', gap: 7 },
+  deliveryPhotoPreview: { width: '100%', height: 190, borderRadius: 16, marginBottom: 4, backgroundColor: COLORS.white },
   quantityRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: COLORS.line },
   quantityInput: { minWidth: 72, height: 40, borderRadius: 12, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, color: COLORS.ink, textAlign: 'center', fontSize: 16 },
   headerLogo: { width: 46, height: 46, marginLeft: -4 },
   welcomeLabel: { color: COLORS.brandDark, fontSize: 11, fontWeight: '800' },
-  loginSafe: { flex: 1, backgroundColor: '#071611' },
+  loginSafe: { flex: 1, backgroundColor: '#f4f7ee' },
   loginScene: { flex: 1, paddingHorizontal: 18, overflow: 'hidden' },
-  loginScrollContent: { flexGrow: 1, paddingTop: 6, paddingBottom: 18 },
-  loginHero: { alignItems: 'center', justifyContent: 'center', paddingTop: 6, paddingBottom: 12 },
-  loginBrand: { height: 102, alignItems: 'center', justifyContent: 'center' },
-  loginLogo: { width: 96, height: 54 },
-  loginWordmark: { color: '#dfe9e3', fontSize: 17, letterSpacing: 2.2, fontWeight: '900', marginTop: -2 },
-  loginSceneFrame: { flexGrow: 0, flexShrink: 0, width: '100%', maxWidth: 470, marginTop: 4, marginBottom: 16, overflow: 'hidden', borderRadius: 28, borderWidth: 1, borderColor: '#5f8c6b55', backgroundColor: '#071611' },
+  loginScrollContent: { flexGrow: 1, paddingBottom: 18, alignItems: 'center' },
+  loginHero: { alignItems: 'center', justifyContent: 'center', marginHorizontal: -18, marginBottom: 14 },
+  loginSceneFrame: { flex: 1, width: '100%', overflow: 'hidden', backgroundColor: '#f4f7ee' },
   loginWebView: { flex: 1, backgroundColor: 'transparent' },
   loginSceneError: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
-  loginSceneErrorText: { color: '#b4c9b8', fontSize: 13, textAlign: 'center' },
-  loginScrollHint: { position: 'absolute', bottom: 7, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  loginScrollHintText: { color: '#9aab9c', fontSize: 10, fontWeight: '700' },
-  loginCard: { width: '100%', maxWidth: 390, borderRadius: 24, backgroundColor: 'rgba(248,251,246,0.98)', paddingHorizontal: 20, paddingVertical: 18, elevation: 16, shadowColor: '#9fd0ad', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.22, shadowRadius: 20, borderWidth: 1, overflow: 'hidden' },
-  loginCardShine: { position: 'absolute', width: 80, height: 260, top: -45, left: 0, backgroundColor: 'rgba(255,255,255,0.24)', transform: [{ rotate: '18deg' }] },
+  loginSceneErrorText: { color: '#5b6d5e', fontSize: 13, textAlign: 'center' },
+  loginScrollHint: { position: 'absolute', bottom: 14, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 22, backgroundColor: 'rgba(250,252,247,0.9)', borderWidth: 1, borderColor: 'rgba(34,72,40,0.12)' },
+  loginScrollHintText: { color: '#3d5242', fontSize: 12, fontWeight: '700' },
+  sheetBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(15,32,20,0.42)' },
+  sheetHost: { flex: 1, justifyContent: 'flex-end' },
+  sheet: { backgroundColor: '#fafcf7', borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 22, paddingTop: 10, paddingBottom: 28, borderWidth: 1, borderBottomWidth: 0, borderColor: 'rgba(34,72,40,0.12)', elevation: 24, shadowColor: '#0b2614', shadowOffset: { width: 0, height: -8 }, shadowOpacity: 0.18, shadowRadius: 24 },
+  sheetHandle: { alignSelf: 'center', width: 44, height: 5, borderRadius: 3, backgroundColor: '#cfdccf', marginBottom: 16 },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 20 },
+  sheetLogo: { width: 46, height: 46 },
+  sheetTitle: { color: '#162419', fontSize: 21, fontWeight: '800', letterSpacing: -0.4 },
+  sheetSubtitle: { color: '#5b6d5e', fontSize: 13, lineHeight: 18, marginTop: 2 },
   loginTitle: { color: COLORS.ink, fontSize: 21, fontWeight: '900', textAlign: 'center' },
   loginSubtitle: { color: COLORS.muted, fontSize: 12, textAlign: 'center', marginTop: 3, marginBottom: 12 },
   routeOrb: { position: 'absolute', borderRadius: 999, borderWidth: 1, borderColor: '#63c67a55', backgroundColor: '#34c75910' },
@@ -1202,12 +1660,12 @@ const styles = StyleSheet.create({
   roleTabActive: { backgroundColor: '#2f7a49', elevation: 3, shadowColor: '#1c542e', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.18, shadowRadius: 4 },
   roleText: { color: '#788a76', fontSize: 10, fontWeight: '800' },
   roleTextActive: { color: '#fff' },
-  loginInputWrap: { height: 48, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#fff', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 8 },
+  loginInputWrap: { height: 52, borderRadius: 16, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#fff', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 8 },
   loginInputFocused: { borderColor: '#4f9a66', borderWidth: 2, backgroundColor: '#fbfdf9', shadowColor: '#4f9a66', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.12, shadowRadius: 5, elevation: 2 },
-  loginInput: { flex: 1, height: 46, color: COLORS.ink, fontSize: 14 },
-  loginButton: { height: 50, marginTop: 16, borderRadius: 16, backgroundColor: COLORS.brandDark, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, elevation: 5, shadowColor: '#17451f', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.24, shadowRadius: 7 },
+  loginInput: { flex: 1, height: 50, color: COLORS.ink, fontSize: 16 },
+  loginButton: { height: 54, marginTop: 20, borderRadius: 27, backgroundColor: '#2f8d41', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, elevation: 5, shadowColor: '#17451f', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.24, shadowRadius: 7 },
   loginButtonLogo: { width: 26, height: 26, backgroundColor: '#fff', borderRadius: 13 },
-  loginButtonText: { color: '#fff', fontSize: 14, fontWeight: '900' },
+  loginButtonText: { color: '#fff', fontSize: 15, fontWeight: '800' },
   speedBackdrop: { flex: 1, backgroundColor: 'rgba(4,17,11,0.7)', alignItems: 'center', justifyContent: 'center', padding: 18 },
   speedCard: { width: '100%', maxWidth: 390, minHeight: 430, borderRadius: 28, backgroundColor: '#f7faf6', padding: 14, elevation: 18, overflow: 'hidden', borderWidth: 1, borderColor: '#c9dccd', shadowColor: '#06160c', shadowOffset: { width: 0, height: 14 }, shadowOpacity: 0.3, shadowRadius: 22 },
   speedHeader: { minHeight: 66, borderRadius: 20, backgroundColor: '#edf5ee', flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, marginBottom: 8, borderWidth: 1, borderColor: '#d7e6d9' },

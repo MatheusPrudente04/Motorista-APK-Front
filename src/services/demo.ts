@@ -19,11 +19,19 @@ export const DEMO_PULL: PullResponse = {
       ],
     },
     {
+      nome: 'cliente_retorno',
+      linhas: [
+        { cliente_id: 'demo-cliente-01', codigo: 'CL-DEMO-01', nome: 'Mercado Central', latitude: -22.9068, longitude: -43.1729 },
+        { cliente_id: 'demo-cliente-02', codigo: 'CL-DEMO-02', nome: 'Hortifruti São José', latitude: -22.9035, longitude: -43.2096 },
+      ],
+    },
+    {
       nome: 'conta_corrente',
       linhas: [
         {
           bubble_id: 'demo-entrega-01',
           cliente_id: 'demo-cliente-01',
+          codigo_de_operacao: 'S',
           confirmacao_do_motorista: 0,
           confirmacao_de_retorno: 0,
           bubble_criado_em: today,
@@ -31,6 +39,7 @@ export const DEMO_PULL: PullResponse = {
         {
           bubble_id: 'demo-retorno-01',
           cliente_id: 'demo-cliente-02',
+          codigo_de_operacao: 'E',
           confirmacao_do_motorista: 1,
           confirmacao_de_retorno: 0,
           bubble_criado_em: today,

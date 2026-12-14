@@ -55,10 +55,12 @@ CREATE TABLE IF NOT EXISTS arquivo_pendente (
   id TEXT PRIMARY KEY,
   evento_id TEXT REFERENCES evento_pendente (id),
   tipo TEXT NOT NULL CHECK (tipo IN ('foto', 'audio', 'assinatura')),
+  content_type TEXT NOT NULL DEFAULT 'image/jpeg',
   caminho_local TEXT NOT NULL,
   hash_sha256 TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('pendente', 'enviado', 'erro')),
   arquivo_remoto_id TEXT,                    -- id devolvido pelo POST /v1/arquivos
+  url_remota TEXT,                            -- URL usada no evento associado após upload
   criado_em TEXT NOT NULL
 );
 
@@ -119,6 +121,15 @@ CREATE TABLE IF NOT EXISTS parceiro (
   bubble_criado_em TEXT,                     -- Created Date
   bubble_modificado_em TEXT                  -- Modified Date
   -- EXCLUÍDOS do APK: senha, senha provisoria, digital, documento encriptografado, doc, permissão.
+);
+
+-- Lista de clientes habilitados para lançamento de retorno, enviada separada do cadastro reduzido.
+CREATE TABLE IF NOT EXISTS cliente_retorno (
+  cliente_id TEXT PRIMARY KEY,
+  codigo TEXT,
+  nome TEXT,
+  latitude REAL,
+  longitude REAL
 );
 
 CREATE TABLE IF NOT EXISTS produto (
