@@ -15,6 +15,7 @@ const SIGNED_IN_SCREENS = [
   ['vistoria', 'Vistoria'],
   ['entrega', 'Confirmar entrega'],
   ['canhoto', 'Canhoto'],
+  ['canhoto-leitor', 'Ler nota'],
   ['retorno-loja', 'Confirme o retorno'],
   ['configuracoes', 'Configurações'],
 ]

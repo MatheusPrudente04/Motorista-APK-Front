@@ -1,12 +1,15 @@
-import { useState } from 'react'
-import { Alert } from 'react-native'
+import { useCallback, useState } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { discardFiles, persistPhoto } from '../attachments'
 import { optionalPosition } from '../location'
 import { useShiftActions, useShiftData } from '../ShiftProvider'
 import { readInvoiceKey } from './invoiceKey'
+import { takeScannedKey } from './scanInbox'
 import { takePhoto } from './takePhoto'
 
-// Leitor da página: canhoto escolhido pelo código do cliente, ou nota e CNPJ lidos da chave da NF-e; sempre com foto.
+const KEY_LENGTH = 44
+
+// Canhoto escolhido pelo código do cliente, ou nota e CNPJ lidos (ou digitados) da chave da NF-e; sempre com foto.
 export function useCanhotoForm(openedId: string | undefined, onSaved: () => void) {
   const { signatures, busy, notice, packageExpiry } = useShiftData()
   const { submit, setBusy } = useShiftActions()
@@ -14,6 +17,7 @@ export function useCanhotoForm(openedId: string | undefined, onSaved: () => void
   const [opened] = useState(() => signatures.find((item) => item.bubble_id === openedId))
   const [code, setCode] = useState(opened?.codigo_cliente ?? '')
   const [signatureId, setSignatureId] = useState<string | null>(opened?.bubble_id ?? null)
+  const [invoiceKey, setInvoiceKey] = useState('')
   const [invoice, setInvoice] = useState<ReturnType<typeof readInvoiceKey>>(null)
   const [photoUri, setPhotoUri] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -24,17 +28,25 @@ export function useCanhotoForm(openedId: string | undefined, onSaved: () => void
     if (uri) setPhotoUri(uri)
   }
 
-  const scan = (data: string) => {
-    const found = readInvoiceKey(data)
-    if (!found) return Alert.alert('Código', 'Não encontrei a chave da nota neste código. Escolha o canhoto pelo código do cliente.')
+  const changeInvoiceKey = useCallback((value: string) => {
+    const digits = value.replace(/\D/g, '').slice(0, KEY_LENGTH)
+    const found = digits.length === KEY_LENGTH ? readInvoiceKey(digits) : null
+    setInvoiceKey(digits)
     setInvoice(found)
-    setSignatureId(null)
-  }
+    if (found) setSignatureId(null)
+    setError(digits.length === KEY_LENGTH && !found ? 'Chave da nota inválida. Confira os 44 números.' : '')
+  }, [])
+
+  // Volta da tela do leitor com a chave lida.
+  useFocusEffect(useCallback(() => {
+    const scanned = takeScannedKey()
+    if (scanned) changeInvoiceKey(scanned)
+  }, [changeInvoiceKey]))
 
   const save = async () => {
     setFailed(false)
     if (!photoUri) return setError('Fotografe o canhoto assinado.')
-    if (!signatureId && !invoice) return setError('Escolha o canhoto na lista ou leia o código da nota.')
+    if (!signatureId && !invoice) return setError('Escolha o canhoto na lista, leia o código ou digite a chave da nota.')
     setError('')
     setBusy(true)
     try {
@@ -59,11 +71,11 @@ export function useCanhotoForm(openedId: string | undefined, onSaved: () => void
   }
 
   return {
-    signatures, code, signatureId, invoice, photoUri, busy,
+    signatures, code, signatureId, invoice, invoiceKey, photoUri, busy,
     expired: !packageExpiry || new Date(packageExpiry) <= new Date(),
     message: failed ? notice : error,
     changeCode: (value: string) => { setCode(value); setSignatureId(null) },
-    select: (id: string) => { setSignatureId(id); setInvoice(null) },
-    scan, capturePhoto, save,
+    select: (id: string) => { setSignatureId(id); setInvoice(null); setInvoiceKey('') },
+    changeInvoiceKey, capturePhoto, save,
   }
 }
