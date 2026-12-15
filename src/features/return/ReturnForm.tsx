@@ -25,6 +25,7 @@ export function ReturnForm() {
   const { state } = useSession()
   const token = state.status === 'signedIn' ? state.session.token : ''
   const [customers, setCustomers] = useState<ReturnCustomer[]>([])
+  const [loading, setLoading] = useState(true)
   const [expired, setExpired] = useState(false)
   const [customerId, setCustomerId] = useState('')
   const [counts, setCounts] = useState(emptyBoxCounts)
@@ -39,6 +40,7 @@ export function ReturnForm() {
         setExpired(!active || new Date(active.expires_at) <= new Date())
       })
       .catch((cause: unknown) => setError(errorText(cause, 'Não foi possível abrir os clientes do retorno.')))
+      .finally(() => setLoading(false))
   }, [db])
 
   // A página marca o aviso de vencimento da carteira ao abrir o registro de retorno.
@@ -74,7 +76,7 @@ export function ReturnForm() {
   }
 
   const selected = customers.find((customer) => customer.cliente_id === customerId)
-  if (!selected) return <CustomerPicker customers={customers} error={error} onSelect={setCustomerId} />
+  if (!selected) return <CustomerPicker customers={customers} loading={loading} error={error} onSelect={setCustomerId} />
 
   return (
     <FormScreen>
