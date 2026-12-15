@@ -4,7 +4,7 @@ import { TurnScreen } from '../features/shift/TurnScreen'
 
 // Rota inicial: abertura com a cena 3D para quem não entrou, turno para quem já tem sessão.
 export default function IndexRoute() {
-  const { state } = useSession()
+  const { state, signOut } = useSession()
   if (state.status !== 'signedIn') return <WelcomeScreen />
-  return <TurnScreen token={state.session.token} driverName={state.session.driverName} />
+  return <TurnScreen token={state.session.token} driverName={state.session.driverName} onLogout={() => void signOut()} />
 }

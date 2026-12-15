@@ -5,12 +5,14 @@ import { FormScreen } from '../../../shared/ui/FormScreen'
 import { QuantityRow } from '../../../shared/ui/QuantityRow'
 import { TextField } from '../../../shared/ui/TextField'
 import { DELIVERY_BOX_TYPES } from '../sections'
-import { ActionButton, text } from '../ui'
+import { ActionButton, useText } from '../ui'
 import { useCloseScreen } from '../useCloseScreen'
-import { formStyles } from './styles'
+import { useFormStyles } from './styles'
 import { useDeliveryForm } from './useDeliveryForm'
 
 export function DeliveryForm() {
+  const text = useText()
+  const formStyles = useFormStyles()
   const { cliente } = useLocalSearchParams<{ cliente: string }>()
   const form = useDeliveryForm(cliente, useCloseScreen())
   const { audio, busy, expired, group } = form

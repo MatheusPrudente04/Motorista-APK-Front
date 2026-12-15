@@ -8,6 +8,7 @@ import { api, DEMO_MODE, type Statement } from '../../services/api'
 import { DEMO_PULL, DEMO_STATEMENT, DEMO_TOKEN } from '../../services/demo'
 import { getDeviceId } from '../../services/device'
 import { GPS_INTERVAL_MS } from '../../services/gpsTracker'
+import { readPosition } from '../../services/position'
 import { flushEventQueue, flushGpsQueue } from '../../services/sync'
 import { submitEvent, type EventInput } from './events'
 import type { PendingAction } from './sections'
@@ -174,7 +175,7 @@ function useShiftState(token: string) {
       if (!active || new Date(active.expires_at) <= new Date()) throw new Error('Pacote expirado. Atualize o turno antes de registrar GPS.')
       const permission = await Location.requestForegroundPermissionsAsync()
       if (permission.status !== 'granted') throw new Error('Permissão de localização não concedida.')
-      const { coords, timestamp } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+      const { coords, timestamp } = await readPosition()
       await addGpsPoint(db, active.id, {
         latitude: coords.latitude, longitude: coords.longitude, speed: coords.speed, recordedAt: new Date(timestamp).toISOString(),
       })

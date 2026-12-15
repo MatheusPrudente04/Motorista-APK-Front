@@ -23,8 +23,10 @@ export function useGpsTracking(token: string) {
     void startGpsTracking().then((result) => {
       if (!active) return
       setMode(result)
-      if (result !== 'em_uso') return
+      if (result === 'negado') return
+      // Um ponto já na abertura; a tarefa de segundo plano só entrega o primeiro depois do intervalo.
       void tick()
+      if (result !== 'em_uso') return
       timer = setInterval(() => void tick(), GPS_INTERVAL_MS)
     }).catch(() => setMode('negado'))
     return () => { active = false; if (timer) clearInterval(timer) }

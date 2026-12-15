@@ -5,7 +5,7 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import type { getReturnCustomers } from '../../db/database'
 import { TextField } from '../../shared/ui/TextField'
-import { COLORS } from '../../theme'
+import { makeStyles, useTheme } from '../../theme'
 
 export type ReturnCustomer = Awaited<ReturnType<typeof getReturnCustomers>>[number]
 
@@ -15,9 +15,11 @@ function matches(customer: ReturnCustomer, search: string) {
 }
 
 export function CustomerOption({ customer, selected, onPress }: { customer: ReturnCustomer; selected?: boolean; onPress: () => void }) {
+  const styles = useStyles()
+  const { colors } = useTheme()
   return (
     <Pressable accessibilityRole="button" onPress={onPress} style={[styles.option, selected && styles.selected]}>
-      <Ionicons name={selected ? 'checkmark-circle' : 'business-outline'} size={18} color={COLORS.brandDark} />
+      <Ionicons name={selected ? 'checkmark-circle' : 'business-outline'} size={18} color={colors.brandDark} />
       <View style={styles.texts}>
         <Text style={styles.name}>{customer.nome ?? 'Cliente sem nome'}</Text>
         {!!customer.codigo && <Text style={styles.meta}>{customer.codigo}</Text>}
@@ -33,6 +35,7 @@ export function CustomerPicker({ customers, error, onSelect }: {
   error: string
   onSelect: (customerId: string) => void
 }) {
+  const styles = useStyles()
   const [search, setSearch] = useState('')
   const options = useMemo(() => customers.filter((customer) => matches(customer, search)), [customers, search])
   return (
@@ -55,14 +58,14 @@ export function CustomerPicker({ customers, error, onSelect }: {
   )
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: COLORS.mint },
+const useStyles = makeStyles((c) => StyleSheet.create({
+  safe: { flex: 1, backgroundColor: c.mint },
   content: { padding: 20, gap: 8 },
-  option: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white },
-  selected: { borderColor: COLORS.brandDark, backgroundColor: COLORS.chip },
+  option: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface },
+  selected: { borderColor: c.brandDark, backgroundColor: c.chip },
   texts: { flex: 1 },
-  name: { color: COLORS.ink, fontSize: 15, fontWeight: '700' },
-  meta: { color: COLORS.muted, fontSize: 12 },
-  error: { color: '#b42318', fontSize: 13 },
-  change: { color: COLORS.brandDark, fontSize: 12, fontWeight: '700' },
-})
+  name: { color: c.ink, fontSize: 15, fontWeight: '700' },
+  meta: { color: c.muted, fontSize: 12 },
+  error: { color: c.error, fontSize: 13 },
+  change: { color: c.brandDark, fontSize: 12, fontWeight: '700' },
+}))

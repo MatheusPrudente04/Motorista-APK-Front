@@ -1,5 +1,5 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native'
-import { COLORS } from '../../theme'
+import { makeStyles, useTheme } from '../../theme'
 
 export function PrimaryButton({ label, busyLabel, onPress, busy = false, disabled = false }: {
   label: string
@@ -8,6 +8,8 @@ export function PrimaryButton({ label, busyLabel, onPress, busy = false, disable
   busy?: boolean
   disabled?: boolean
 }) {
+  const styles = useStyles()
+  const { colors } = useTheme()
   const inactive = busy || disabled
   return (
     <Pressable
@@ -17,15 +19,15 @@ export function PrimaryButton({ label, busyLabel, onPress, busy = false, disable
       onPress={onPress}
       style={({ pressed }) => [styles.button, inactive && styles.inactive, pressed && styles.pressed]}
     >
-      {busy && <ActivityIndicator color={COLORS.white} />}
+      {busy && <ActivityIndicator color={colors.onPrimary} />}
       <Text style={styles.text}>{busy ? busyLabel ?? label : label}</Text>
     </Pressable>
   )
 }
 
-const styles = StyleSheet.create({
-  button: { height: 54, borderRadius: 27, backgroundColor: COLORS.brandDark, flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center' },
+const useStyles = makeStyles((c) => StyleSheet.create({
+  button: { height: 54, borderRadius: 27, backgroundColor: c.primary, flexDirection: 'row', gap: 9, alignItems: 'center', justifyContent: 'center' },
   inactive: { opacity: 0.55 },
   pressed: { opacity: 0.85 },
-  text: { color: COLORS.white, fontSize: 15, fontWeight: '800' },
-})
+  text: { color: c.onPrimary, fontSize: 15, fontWeight: '800' },
+}))

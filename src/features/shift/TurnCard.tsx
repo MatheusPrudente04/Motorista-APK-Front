@@ -4,9 +4,9 @@ import { Ionicons } from '@expo/vector-icons'
 import { ICONS } from '../../assets3d'
 import type { SignatureRow } from '../../db/database'
 import { DEMO_MODE } from '../../services/api'
-import { COLORS } from '../../theme'
 import { DELIVERY_BOX_TYPES, type DeliveryGroup, type TurnItem } from './sections'
-import { ActionButton, Card, Metric, text } from './ui'
+import { ActionButton, Card, Metric, useText } from './ui'
+import { useTheme } from '../../theme'
 
 // Todas precisam ser estáveis (useCallback), senão o memo do cartão não vale.
 export type TurnHandlers = {
@@ -20,10 +20,12 @@ export type TurnHandlers = {
 type Props = { item: TurnItem; disabled: boolean; handlers: TurnHandlers }
 
 function DeliveryCard({ group, done, disabled, onPress }: { group: DeliveryGroup; done: boolean; disabled: boolean; onPress: () => void }) {
+  const text = useText()
+  const { colors } = useTheme()
   return (
     <Card>
       <View style={text.row}>
-        <View style={text.smallIcon}><Ionicons name="storefront-outline" size={18} color={COLORS.brandDark} /></View>
+        <View style={text.smallIcon}><Ionicons name="storefront-outline" size={18} color={colors.brandDark} /></View>
         <View style={text.flex}><Text style={text.title}>{group.cliente}</Text><Text style={text.meta}>Rota · {group.rota ?? 'não informada'}</Text></View>
       </View>
       <Text style={text.meta}>Contagem esperada das saídas pendentes:</Text>
@@ -48,6 +50,7 @@ function SimpleCard({ title, meta, label, doneLabel, done, disabled, icon, artwo
   artwork?: number
   onPress: () => void
 }) {
+  const text = useText()
   return (
     <Card>
       <Text style={text.title}>{title}</Text>

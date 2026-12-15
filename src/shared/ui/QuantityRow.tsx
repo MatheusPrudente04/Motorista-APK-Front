@@ -1,5 +1,5 @@
 import { StyleSheet, Text, TextInput, View } from 'react-native'
-import { COLORS } from '../../theme'
+import { makeStyles, useTheme } from '../../theme'
 
 const MAX_DIGITS = 6
 
@@ -10,6 +10,8 @@ export function QuantityRow({ label, hint, value, onChange }: {
   onChange: (value: string) => void
   hint?: string
 }) {
+  const styles = useStyles()
+  const { colors } = useTheme()
   return (
     <View style={styles.row}>
       <View style={styles.texts}>
@@ -23,17 +25,17 @@ export function QuantityRow({ label, hint, value, onChange }: {
         keyboardType="number-pad"
         maxLength={MAX_DIGITS}
         placeholder="0"
-        placeholderTextColor={COLORS.muted}
+        placeholderTextColor={colors.muted}
         style={styles.input}
       />
     </View>
   )
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((c) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   texts: { flex: 1 },
-  label: { color: COLORS.ink, fontSize: 15, fontWeight: '700' },
-  hint: { color: COLORS.muted, fontSize: 12, marginTop: 2 },
-  input: { width: 84, height: 48, borderRadius: 12, borderWidth: 2, borderColor: COLORS.line, backgroundColor: COLORS.white, textAlign: 'center', fontSize: 16, color: COLORS.ink },
-})
+  label: { color: c.ink, fontSize: 15, fontWeight: '700' },
+  hint: { color: c.muted, fontSize: 12, marginTop: 2 },
+  input: { width: 84, height: 48, borderRadius: 12, borderWidth: 2, borderColor: c.line, backgroundColor: c.surface, textAlign: 'center', fontSize: 16, color: c.ink },
+}))

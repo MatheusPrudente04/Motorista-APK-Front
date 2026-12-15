@@ -7,9 +7,9 @@ import { QuantityRow } from '../../../shared/ui/QuantityRow'
 import { optionalPosition } from '../location'
 import { parseBoxes, STORE_RETURN_BOX_TYPES } from '../sections'
 import { useShiftActions, useShiftData } from '../ShiftProvider'
-import { ActionButton, text } from '../ui'
+import { ActionButton, useText } from '../ui'
 import { useCloseScreen } from '../useCloseScreen'
-import { formStyles } from './styles'
+import { useFormStyles } from './styles'
 
 function initialCounts(caixas: string | null) {
   const boxes = parseBoxes(caixas)
@@ -18,6 +18,8 @@ function initialCounts(caixas: string | null) {
 
 // "Confirme o Retorno" da página: o motorista confere o que a loja lançou.
 export function StoreReturnForm() {
+  const text = useText()
+  const formStyles = useFormStyles()
   const { cliente } = useLocalSearchParams<{ cliente: string }>()
   const close = useCloseScreen()
   const { storeReturns, busy, notice, packageExpiry } = useShiftData()

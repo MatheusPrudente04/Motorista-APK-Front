@@ -6,7 +6,6 @@ import { FormScreen } from '../../shared/ui/FormScreen'
 import { PrimaryButton } from '../../shared/ui/PrimaryButton'
 import { QuantityRow } from '../../shared/ui/QuantityRow'
 import { TextField } from '../../shared/ui/TextField'
-import { COLORS } from '../../theme'
 import { useSession } from '../auth/SessionProvider'
 import { submitEvent } from '../shift/events'
 import { requireCurrentPosition } from '../shift/location'
@@ -14,10 +13,12 @@ import { useShiftActions } from '../shift/ShiftProvider'
 import { useCloseScreen } from '../shift/useCloseScreen'
 import { CustomerOption, CustomerPicker, type ReturnCustomer } from './CustomerPicker'
 import { BOX_TYPES, buildReturnPayload, emptyBoxCounts } from './returnPayload'
+import { makeStyles } from '../../theme'
 
 const errorText = (cause: unknown, fallback: string) => (cause instanceof Error ? cause.message : fallback)
 
 export function ReturnForm() {
+  const styles = useStyles()
   const db = useSQLiteContext()
   const close = useCloseScreen()
   const { reload } = useShiftActions()
@@ -92,9 +93,9 @@ export function ReturnForm() {
   )
 }
 
-const styles = StyleSheet.create({
-  intro: { color: COLORS.muted, fontSize: 13, lineHeight: 18 },
-  section: { color: COLORS.ink, fontSize: 16, fontWeight: '800', marginTop: 6 },
+const useStyles = makeStyles((c) => StyleSheet.create({
+  intro: { color: c.muted, fontSize: 13, lineHeight: 18 },
+  section: { color: c.ink, fontSize: 16, fontWeight: '800', marginTop: 6 },
   reason: { height: 92, paddingTop: 12, textAlignVertical: 'top' },
-  error: { color: '#b42318', fontSize: 13 },
-})
+  error: { color: c.error, fontSize: 13 },
+}))
