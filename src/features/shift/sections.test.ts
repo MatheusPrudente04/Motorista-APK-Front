@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { groupDeliveries, pendingKeys } from './sections.ts'
+import { buildSections, groupDeliveries, pendingKeys } from './sections.ts'
 
 const account = (over: Record<string, unknown>) => ({
   bubble_id: 'c1', cliente_id: 'a', cliente: 'Mercado', rota: null, codigo_de_operacao: 'S',
@@ -32,4 +32,16 @@ test('a fila marca o item registrado offline, por tipo', () => {
     { tipo: 'rota_encerrada', payload: 'x' },
   ])
   assert.deepEqual([...keys], ['recolhimento_feito:r1'])
+})
+
+test('monta as seções, marca o que está na fila e esconde a seção opcional vazia', () => {
+  const empty = { accounts: [], deliveriesWithoutBoxes: [], pickups: [], storeReturns: [], signatures: [], pendingActions: [] }
+  assert.deepEqual(buildSections(empty).map((section) => section.key), ['deliveries', 'pickups', 'storeReturns', 'signatures'])
+
+  const [, pickups] = buildSections({
+    ...empty,
+    pickups: [{ bubble_id: 'r1', fornecedor: null, objeto: null, endereco_texto: null }],
+    pendingActions: [{ tipo: 'recolhimento_feito', payload: '{"recolhimento_id":"r1"}' }],
+  })
+  assert.equal(pickups.data[0].done, true)
 })

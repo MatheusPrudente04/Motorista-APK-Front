@@ -2,10 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState } from 'react-native'
 import { useFocusEffect } from 'expo-router'
 import { useSQLiteContext } from 'expo-sqlite'
-import { getAccounts, getActivePackage, getCachedStatement, getDeliveriesWithoutBoxes, getPickups, getRouteEnd,
+import * as Location from 'expo-location'
+import { addGpsPoint, getAccounts, getActivePackage, getCachedStatement, getDeliveriesWithoutBoxes, getPickups, getRouteEnd,
   getPendingActions, getSignatures, getStoreReturns, pendingEventCount, savePull, saveStatement } from '../../db/database'
 import { api, DEMO_MODE, type Statement } from '../../services/api'
-import { DEMO_PULL, DEMO_TOKEN } from '../../services/demo'
+import { DEMO_PULL, DEMO_STATEMENT, DEMO_TOKEN } from '../../services/demo'
 import { getDeviceId } from '../../services/device'
 import { GPS_INTERVAL_MS } from '../../services/gpsTracker'
 import { flushEventQueue, flushGpsQueue } from '../../services/sync'
@@ -154,6 +155,39 @@ function useShiftState(token: string) {
     } finally { setBusy(false) }
   }, [db, reload, token])
 
+  const refreshStatement = useCallback(async () => {
+    setBusy(true)
+    try {
+      const result = DEMO_MODE ? DEMO_STATEMENT : await api.statement(token)
+      await saveStatement(db, result)
+      setStatement(result)
+      setNotice(DEMO_MODE ? 'Extrato de demonstração carregado sem API.' : 'Extrato atualizado.')
+    } catch (cause) {
+      setStatement(await getCachedStatement(db))
+      setNotice(cause instanceof Error ? `${cause.message} Exibindo a última cópia salva.` : 'Exibindo o último extrato salvo.')
+    } finally { setBusy(false) }
+  }, [db, token])
+
+  const registerPoint = useCallback(async () => {
+    setBusy(true)
+    try {
+      const active = await getActivePackage(db)
+      if (!active || new Date(active.expires_at) <= new Date()) throw new Error('Pacote expirado. Atualize o turno antes de registrar GPS.')
+      const permission = await Location.requestForegroundPermissionsAsync()
+      if (permission.status !== 'granted') throw new Error('Permissão de localização não concedida.')
+      const { coords, timestamp } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+      await addGpsPoint(db, active.id, {
+        latitude: coords.latitude, longitude: coords.longitude, speed: coords.speed, recordedAt: new Date(timestamp).toISOString(),
+      })
+      if (DEMO_MODE) return setNotice('Localização salva no aparelho · modo demonstração (não enviada).')
+      setNotice('Localização salva no aparelho. Tentando enviar…')
+      const result = await flushGpsQueue(db, token)
+      setNotice(result.pending ? result.error ?? 'GPS salvo e aguardando conexão.' : 'Localização confirmada pelo servidor.')
+    } catch (cause) {
+      setNotice(errorText(cause, 'Não foi possível registrar a localização.'))
+    } finally { setBusy(false); await reload() }
+  }, [db, reload, token])
+
   // Ao voltar de um formulário (outra rota), o turno relê o que foi gravado no aparelho.
   useFocusEffect(useCallback(() => {
     reload().catch((cause: unknown) => setNotice(errorText(cause, 'Não foi possível atualizar o turno.')))
@@ -181,7 +215,8 @@ function useShiftState(token: string) {
   }, [flushQueues, pullNow])
 
   const data = useMemo(() => ({ ...turn, statement, busy, notice, ready }), [turn, statement, busy, notice, ready])
-  const actions = useMemo(() => ({ reload, pullNow, syncNow, submit, setBusy, setNotice, setStatement }), [reload, pullNow, syncNow, submit])
+  const actions = useMemo(() => ({ pullNow, syncNow, submit, refreshStatement, registerPoint, setBusy, setNotice }),
+    [pullNow, syncNow, submit, refreshStatement, registerPoint])
   return { data, actions }
 }
 

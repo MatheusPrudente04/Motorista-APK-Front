@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ActivityIndicator, Alert, Animated, AppState, Easing, KeyboardAvoidingView,
-  Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
-  type ImageStyle, type StyleProp,
-  type ImageSourcePropType,
-  type ScrollViewInstance,
+  ActivityIndicator, Alert, Animated, AppState, Easing, Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet,
+  Text, TextInput, View,
 } from 'react-native'
-import { useRouter } from 'expo-router'
 import { useSQLiteContext } from 'expo-sqlite'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
@@ -22,14 +18,14 @@ import { COLORS, sharedStyles } from './theme'
 import { useShiftActions, useShiftData } from './features/shift/ShiftProvider'
 import { discardFiles, persistFile, persistPhoto } from './features/shift/attachments'
 import { optionalPosition } from './features/shift/location'
-import { DELIVERY_BOX_TYPES, groupDeliveries, parseBoxes, pendingKey, pendingKeys, type DeliveryBoxType } from './features/shift/sections'
-import { api, DEMO_MODE, type Statement } from './services/api'
-import { DEMO_STATEMENT } from './services/demo'
-import { flushEventQueue, flushGpsQueue } from './services/sync'
+import { DELIVERY_BOX_TYPES, groupDeliveries, parseBoxes, type DeliveryBoxType, type DeliveryGroup } from './features/shift/sections'
+import { DEMO_MODE } from './services/api'
+import { flushGpsQueue } from './services/sync'
 import { captureGpsNow, GPS_INTERVAL_MS, startGpsTracking, type GpsMode } from './services/gpsTracker'
-import { getActivePackage, getCachedStatement, addGpsPoint, saveStatement, type SignatureRow } from './db/database'
+import type { SignatureRow } from './db/database'
+import { TurnList } from './features/shift/TurnList'
+import { ActionButton } from './features/shift/ui'
 
-type Tab = 'turno' | 'extrato'
 type StoreReturnBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco'
 
 const STORE_RETURN_BOX_TYPES: { id: StoreReturnBoxType; label: string }[] = [
@@ -51,11 +47,8 @@ function readInvoiceKey(data: string) {
 // Tela do turno ainda no formato antigo; as próximas fases a dividem em features e rotas.
 export function HomeScreen({ token, driverName, onLogout }: { token: string; driverName: string; onLogout: () => Promise<void> }) {
   const db = useSQLiteContext()
-  const router = useRouter()
-  const [tab, setTab] = useState<Tab>('turno')
-  const { accounts, pickups, signatures, deliveriesWithoutBoxes, storeReturns, routeEndId, statement, packageExpiry,
-    pending, pendingActions, updatedAt, busy, notice, ready } = useShiftData()
-  const { reload, pullNow, syncNow, submit, setBusy, setNotice, setStatement } = useShiftActions()
+  const { accounts, signatures, storeReturns, packageExpiry, busy, ready } = useShiftData()
+  const { submit, setBusy, setNotice } = useShiftActions()
   const [storeReturnCustomerId, setStoreReturnCustomerId] = useState<string | null>(null)
   const [storeReturnCounts, setStoreReturnCounts] = useState<Record<StoreReturnBoxType, string>>({ bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '' })
   const [gpsMode, setGpsMode] = useState<GpsMode | null>(null)
@@ -77,10 +70,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   const [deliveryPhotoUri, setDeliveryPhotoUri] = useState<string | null>(null)
   const [deliveryCounts, setDeliveryCounts] = useState<Record<DeliveryBoxType, string>>(EMPTY_DELIVERY_COUNTS)
   const [deliveryNotes, setDeliveryNotes] = useState('')
-  const turnScroll = useRef<ScrollViewInstance | null>(null)
-  const canhotoSectionY = useRef(0)
-  const statementSectionY = useRef(0)
-
   // O aviso de velocidade abre depois do primeiro carregamento, não no mesmo quadro em que o login sai da tela.
   useEffect(() => { if (ready) setSpeedVisible(true) }, [ready])
 
@@ -125,32 +114,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   }, [speedVisible, speedTruckX])
 
   const deliveryGroups = useMemo(() => groupDeliveries(accounts), [accounts])
-
-  const captureLocation = async () => {
-    setBusy(true)
-    try {
-      const active = await getActivePackage(db)
-      if (!active || new Date(active.expires_at) <= new Date()) throw new Error('Pacote expirado. Atualize o turno antes de registrar GPS.')
-      const permission = await Location.requestForegroundPermissionsAsync()
-      if (permission.status !== 'granted') throw new Error('Permissão de localização não concedida.')
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
-      await addGpsPoint(db, active.id, {
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-        speed: position.coords.speed,
-        recordedAt: new Date(position.timestamp).toISOString(),
-      })
-      if (DEMO_MODE) {
-        setNotice('Localização salva no aparelho · modo demonstração (não enviada).')
-        return
-      }
-      setNotice('Localização salva no aparelho. Tentando enviar…')
-      const result = await flushGpsQueue(db, token)
-      setNotice(result.pending ? result.error ?? 'GPS salvo e aguardando conexão.' : 'Localização confirmada pelo servidor.')
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Não foi possível registrar a localização.')
-    } finally { setBusy(false); await reload() }
-  }
 
   const captureDeliveryPhoto = async () => {
     const permission = await ImagePicker.requestCameraPermissionsAsync()
@@ -232,18 +195,28 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     }
   }
 
-  // Seta da lista: cliente com canhoto do dia e sem saída de caixas. Sem foto, como na página.
-  const confirmWithoutBoxes = async (clienteId: string, cliente: string | null) => {
-    const position = await optionalPosition()
-    if (!('latitude' in position)) return setNotice('Ative a localização para confirmar a entrega.')
-    await submit({ type: 'entrega_confirmada', label: `Entrega ${cliente ?? ''}`.trim(), payload: { cliente_id: clienteId, conferido: {}, observacoes: '', ...position } })
-  }
-
-  const openStoreReturn = (clienteId: string, caixas: string | null) => {
+  // Estáveis: a lista do turno é memoizada e não pode redesenhar a cada tecla dos popups.
+  const openStoreReturn = useCallback((clienteId: string, caixas: string | null) => {
     const boxes = parseBoxes(caixas)
     setStoreReturnCounts(Object.fromEntries(STORE_RETURN_BOX_TYPES.map(({ id }) => [id, String(Math.abs(Number(boxes[id]) || 0))])) as Record<StoreReturnBoxType, string>)
     setStoreReturnCustomerId(clienteId)
-  }
+  }, [])
+
+  const openDelivery = useCallback((group: DeliveryGroup) => {
+    setDeliveryCustomerId(group.clienteId)
+    setDeliveryCounts(Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, String(group.expected[id])])) as Record<DeliveryBoxType, string>)
+    setDeliveryPhotoUri(null)
+    setDeliveryNotes('')
+    setDeliveryVisible(true)
+  }, [])
+
+  const openSignature = useCallback((signature: SignatureRow) => {
+    setCanhotoCode(signature.codigo_cliente ?? '')
+    setCanhotoSignatureId(signature.bubble_id)
+    setCanhotoVisible(true)
+  }, [])
+
+  const openCanhotos = useCallback(() => setCanhotoVisible(true), [])
 
   // "Confirme o Retorno" da página: o motorista confere o que a loja lançou.
   const saveStoreReturn = async () => {
@@ -281,39 +254,8 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     else discardFiles([attachment])
   }
 
-  const openReturn = () => router.push('/retorno')
-
-  const closeRoute = async () => {
-    if (!routeEndId) return
-    await submit({ type: 'rota_encerrada', label: 'Fim de rota', payload: { fim_de_rota_id: routeEndId, encerrada_em: new Date().toISOString(), ...await optionalPosition() } })
-  }
-
-  const showStatement = async () => {
-    setTab('turno')
-    setBusy(true)
-    try {
-      if (DEMO_MODE) {
-        await saveStatement(db, DEMO_STATEMENT)
-        setStatement(DEMO_STATEMENT)
-        setNotice('Extrato de demonstração carregado sem API.')
-        return
-      }
-      const result = await api.statement(token)
-      await saveStatement(db, result)
-      setStatement(result)
-      setNotice('Extrato atualizado.')
-    } catch (error) {
-      const cached = await getCachedStatement(db)
-      setStatement(cached)
-      setNotice(error instanceof Error ? `${error.message} Exibindo a última cópia salva.` : 'Exibindo o último extrato salvo.')
-    } finally { setBusy(false) }
-  }
-
   const packageIsExpired = useMemo(() => !packageExpiry || new Date(packageExpiry) <= new Date(), [packageExpiry])
   const selectedDelivery = deliveryGroups.find((group) => group.clienteId === deliveryCustomerId)
-  const queued = useMemo(() => pendingKeys(pendingActions), [pendingActions])
-  const isQueued = (type: string, id: string) => queued.has(pendingKey(type, id))
-
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar style="dark" />
@@ -344,144 +286,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
         </View>
       </View>
 
-      {tab === 'turno' ? (
-        <ScrollView ref={turnScroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <Pressable
-            onPress={openReturn}
-            style={({ pressed }) => [styles.hero, pressed && styles.pressed]}
-          >
-            <View style={styles.heroTextWrap}>
-              <Text style={styles.heroEyebrow}>ROTINA DO MOTORISTA</Text>
-              <Text style={styles.heroTitle}>Registrar retorno de caixas</Text>
-              <Text style={styles.heroSubtitle}>Selecione o cliente, informe as caixas e registre a localização.</Text>
-            </View>
-            <Floating3DImage source={ICONS.hero} style={styles.heroImage} />
-          </Pressable>
-
-          <View style={styles.quickRow}>
-            <QuickAction
-              label="Atualizar turno"
-              icon="refresh-outline"
-              artwork={ICONS.pin}
-              badge={updatedAt ? `às ${new Date(updatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Baixar'}
-              disabled={busy}
-              onPress={() => void pullNow()}
-            />
-            <QuickAction
-              label="Canhotos"
-              icon="document-text-outline"
-              artwork={ICONS.checklist}
-              badge={signatures.length ? `${signatures.length} pendente(s)` : 'Ler canhoto'}
-              disabled={false}
-              onPress={() => setCanhotoVisible(true)}
-            />
-            <QuickAction
-              label="Fim de rota"
-              icon="flag-outline"
-              artwork={ICONS.truck}
-              badge={!routeEndId ? 'Concluído' : isQueued('rota_encerrada', routeEndId) ? 'A enviar' : undefined}
-              disabled={!routeEndId || isQueued('rota_encerrada', routeEndId)}
-              onPress={() => void closeRoute()}
-            />
-          </View>
-
-          <SectionHeading title="Entregas do turno" icon="cube-outline" artwork={ICONS.boxes} />
-          {deliveryGroups.length === 0 ? <EmptyCard text="Nenhuma entrega pendente foi encontrada no pacote do turno." /> :
-            deliveryGroups.map((group) => (
-              <Card key={group.clienteId} style={styles.listCard}>
-                <View style={styles.cardTitleRow}>
-                  <View style={styles.smallIcon}><Ionicons name="storefront-outline" size={18} color={COLORS.brandDark} /></View>
-                  <View style={styles.flex}><Text style={styles.cardTitle}>{group.cliente}</Text><Text style={styles.cardMeta}>Rota · {group.rota ?? 'não informada'}</Text></View>
-                </View>
-                <Text style={styles.cardMeta}>Contagem esperada das saídas pendentes:</Text>
-                <View style={styles.boxGrid}>{DELIVERY_BOX_TYPES.filter(({ id }) => group.expected[id] > 0).map(({ id, label }) => <Metric key={id} label={label} value={group.expected[id]} compact />)}</View>
-                {isQueued('entrega_confirmada', group.clienteId) && <Text style={styles.cardMeta}>{DEMO_MODE ? 'Entrega salva no aparelho · modo demonstração (não enviada).' : 'Entrega e foto aguardam sincronização.'}</Text>}
-                <ActionButton label={isQueued('entrega_confirmada', group.clienteId) ? 'Entrega já registrada' : 'Conferir e confirmar entrega'} icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired || isQueued('entrega_confirmada', group.clienteId)} onPress={() => {
-                  setDeliveryCustomerId(group.clienteId)
-                  setDeliveryCounts(Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, String(group.expected[id])])) as Record<DeliveryBoxType, string>)
-                  setDeliveryPhotoUri(null)
-                  setDeliveryNotes('')
-                  setDeliveryVisible(true)
-                }} />
-              </Card>
-            ))}
-
-          {deliveriesWithoutBoxes.length > 0 && <SectionHeading title="Entregas sem caixas" icon="arrow-forward-circle-outline" artwork={ICONS.canhoto} />}
-          {deliveriesWithoutBoxes.map((item) => (
-            <Card key={`sem-caixas-${item.cliente_id}`} style={styles.listCard}>
-              <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente sem nome'}</Text>
-              <Text style={styles.cardMeta}>{item.notas} nota(s) do dia · sem saída de caixas</Text>
-              <ActionButton
-                label={isQueued('entrega_confirmada', item.cliente_id) ? 'Entrega já registrada' : 'Confirmar entrega'}
-                icon="arrow-forward-circle-outline"
-                disabled={busy || packageIsExpired || isQueued('entrega_confirmada', item.cliente_id)}
-                onPress={() => void confirmWithoutBoxes(item.cliente_id, item.cliente)}
-              />
-            </Card>
-          ))}
-
-          <SectionHeading title="Recolhimentos" icon="archive-outline" artwork={ICONS.cash} />
-          {pickups.length === 0 ? <EmptyCard text="Nenhum recolhimento pendente no pacote." /> : pickups.map((pickup) => (
-            <Card key={pickup.bubble_id} style={styles.listCard}>
-              <Text style={styles.cardTitle}>{pickup.fornecedor ?? 'Fornecedor'}</Text>
-              <Text style={styles.cardMeta}>{pickup.objeto ?? 'Caixa'} · {pickup.endereco_texto ?? 'Endereço não informado'}</Text>
-              <ActionButton label={isQueued('recolhimento_feito', pickup.bubble_id) ? 'Recolhimento já registrado' : 'Marcar recolhido'} icon="checkmark-outline" artwork={ICONS.cash} disabled={busy || packageIsExpired || isQueued('recolhimento_feito', pickup.bubble_id)} onPress={() => void submit({ type: 'recolhimento_feito', label: 'Recolhimento', payload: { recolhimento_id: pickup.bubble_id, recolhido: true } })} />
-            </Card>
-          ))}
-
-          <SectionHeading title="Retornos lançados pela loja" icon="return-down-back-outline" artwork={ICONS.boxes} />
-          {storeReturns.length === 0
-            ? <EmptyCard text="Nenhum retorno da loja aguardando sua conferência." />
-            : storeReturns.map((item) => (
-              <Card key={`loja-${item.cliente_id}`} style={styles.listCard}>
-                <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente sem nome'}</Text>
-                <Text style={styles.cardMeta}>A loja lançou este retorno. Confira as caixas antes de levar.</Text>
-                <ActionButton label={isQueued('retorno_loja_confirmado', item.cliente_id) ? 'Retorno já conferido' : 'Conferir retorno'} icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired || isQueued('retorno_loja_confirmado', item.cliente_id)}
-                  onPress={() => openStoreReturn(item.cliente_id, item.caixas)} />
-              </Card>
-            ))}
-
-          <View onLayout={(event) => { canhotoSectionY.current = event.nativeEvent.layout.y }}>
-            <SectionHeading title="Canhotos pendentes" icon="receipt-outline" artwork={ICONS.checklist} />
-          </View>
-          {signatures.length === 0 ? <EmptyCard text="Nenhum canhoto pendente no pacote." /> : signatures.slice(0, 30).map((item) => (
-            <Card key={item.bubble_id} style={styles.listCard}>
-              <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente'} · Nota {item.numero_do_documento ?? item.nota ?? '—'}</Text>
-              <Text style={styles.cardMeta}>Código do cliente {item.codigo_cliente ?? '—'}</Text>
-              <ActionButton label={isQueued('canhoto_fotografado', item.bubble_id) ? 'Canhoto já registrado' : 'Fotografar canhoto'} icon="camera-outline" artwork={ICONS.canhoto} disabled={busy || packageIsExpired || isQueued('canhoto_fotografado', item.bubble_id)} onPress={() => {
-                setCanhotoCode(item.codigo_cliente ?? '')
-                setCanhotoSignatureId(item.bubble_id)
-                setCanhotoVisible(true)
-              }} />
-            </Card>
-          ))}
-
-          <SectionHeading title="Localização" icon="navigate-outline" artwork={ICONS.pin} />
-          <Card style={styles.listCard}>
-            <Text style={styles.cardMeta}>{gpsMode === 'sempre'
-              ? 'Rota registrada a cada 5 minutos, mesmo com o app fechado.'
-              : gpsMode === 'em_uso'
-                ? 'Rota registrada a cada 5 minutos enquanto o app está aberto. Para registrar com o app fechado, permita a localização "o tempo todo".'
-                : 'Localização desativada: a rota não está sendo registrada.'}</Text>
-            <ActionButton label="Registrar ponto GPS" icon="locate-outline" artwork={ICONS.pin} disabled={busy || packageIsExpired} busy={busy} onPress={() => void captureLocation()} />
-          </Card>
-
-          <View onLayout={(event) => { statementSectionY.current = event.nativeEvent.layout.y }}>
-            <StatementInline statement={statement} demo={DEMO_MODE} busy={busy} onReload={() => void showStatement()} />
-          </View>
-
-          <View style={styles.syncPanel}>
-            <View style={styles.flex}><Text style={styles.syncTitle}>{DEMO_MODE ? `${pending} registro(s) salvo(s) localmente` : `${pending} evento(s) aguardando envio`}</Text><Text style={styles.syncCaption}>{DEMO_MODE ? 'Modo demonstração · sem sincronização' : updatedAt ? `Pacote salvo ${formatDate(updatedAt)}` : 'Baixe o turno para iniciar'}</Text></View>
-            <Pressable accessibilityRole="button" onPress={() => void syncNow()} disabled={busy} style={styles.syncIcon}>
-              {busy ? <ActivityIndicator color={COLORS.brandDark} /> : <Ionicons name="sync-outline" size={22} color={COLORS.brandDark} />}
-            </Pressable>
-          </View>
-          {!!notice && <Notice text={notice} />}
-          <View style={{ height: 30 }} />
-        </ScrollView>
-      ) : (
-        <StatementScreen statement={statement} busy={busy} notice={notice} demo={DEMO_MODE} onReload={() => void showStatement()} />
-      )}
+      <TurnList gpsMode={gpsMode} onDeliver={openDelivery} onStoreReturn={openStoreReturn} onSignature={openSignature} onCanhotos={openCanhotos} />
 
       <Overlay visible={settingsVisible} onRequestClose={() => setSettingsVisible(false)}>
         <ModalFrame title="Configurações" onClose={() => setSettingsVisible(false)}>
@@ -668,61 +473,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   )
 }
 
-function StatementInline({ statement, busy, demo, onReload }: { statement: Statement | null; busy: boolean; demo: boolean; onReload: () => void }) {
-  return (
-    <View style={{ marginTop: 4 }}>
-      <SectionHeading title="Extrato" icon="bar-chart-outline" artwork={ICONS.chart} />
-      <Card style={styles.listCard}>
-        <View style={styles.cardTitleRow}>
-          <View style={styles.smallIcon}><Ionicons name="time-outline" size={18} color={COLORS.brandDark} /></View>
-          <View style={styles.flex}>
-            <Text style={styles.cardTitle}>Coletados nas últimas 16 horas</Text>
-            <Text style={styles.cardMeta}>{demo ? 'Dados locais de demonstração' : 'Valores retornados pelo servidor'}</Text>
-          </View>
-          <Pressable onPress={onReload} disabled={busy} style={styles.refreshButton}>
-            <Ionicons name="refresh" size={17} color={COLORS.brandDark} />
-          </Pressable>
-        </View>
-        <View style={styles.boxGrid}>
-          {Object.entries(statement?.coletados_16h ?? {}).map(([name, value]) => <Metric key={name} label={name} value={value} />)}
-        </View>
-        {!Object.keys(statement?.coletados_16h ?? {}).length && <EmptyCard text="Atualize o extrato para consultar os coletados." />}
-      </Card>
-      <Text style={[styles.sectionTitle, { marginTop: 8, marginBottom: 8 }]}>Movimentos · 7 dias</Text>
-      {!statement?.movimentos.length ? <EmptyCard text="Sem movimentos carregados." /> : statement.movimentos.map((item) => (
-        <Card key={item.id} style={styles.listCard}>
-          <Text style={styles.cardTitle}>{item.cliente ?? item.descricao ?? 'Movimento'}</Text>
-          <Text style={styles.cardMeta}>{item.descricao ?? item.operacao ?? 'Operação'} · {formatDate(item.data)}</Text>
-          <View style={styles.boxGrid}>{Object.entries(item.caixas).map(([name, value]) => <Metric key={name} label={name} value={value} compact />)}</View>
-        </Card>
-      ))}
-    </View>
-  )
-}
-
-function StatementScreen({ statement, busy, notice, demo, onReload }: { statement: Statement | null; busy: boolean; notice: string; demo: boolean; onReload: () => void }) {
-  return (
-    <ScrollView contentContainerStyle={styles.content}>
-      <SectionHeading title="Extrato" icon="bar-chart-outline" />
-      <Card style={styles.listCard}>
-        <View style={styles.cardTitleRow}><View style={styles.smallIcon}><Ionicons name="time-outline" size={18} color={COLORS.brandDark} /></View><View style={styles.flex}><Text style={styles.cardTitle}>Coletados nas últimas 16 horas</Text><Text style={styles.cardMeta}>{demo ? 'Dados locais de demonstração' : 'Valores retornados pelo servidor'}</Text></View></View>
-        <View style={styles.boxGrid}>
-          {Object.entries(statement?.coletados_16h ?? {}).map(([name, value]) => <Metric key={name} label={name} value={value} />)}
-        </View>
-      </Card>
-      <View style={styles.sectionHeaderRow}><Text style={styles.sectionTitle}>Movimentos · 7 dias</Text><Pressable onPress={onReload} disabled={busy}><Ionicons name="refresh" size={20} color={COLORS.brandDark} /></Pressable></View>
-      {!statement?.movimentos.length ? <EmptyCard text="Sem extrato carregado. Conecte-se e atualize para consultar." /> : statement.movimentos.map((item) => (
-        <Card key={item.id} style={styles.listCard}>
-          <View style={styles.cardTitleRow}><View style={styles.flex}><Text style={styles.cardTitle}>{item.cliente ?? item.descricao ?? 'Movimento'}</Text><Text style={styles.cardMeta}>{item.descricao ?? item.operacao ?? 'Operação'} · {formatDate(item.data)}</Text></View></View>
-          <View style={styles.boxGrid}>{Object.entries(item.caixas).map(([name, value]) => <Metric key={name} label={name} value={value} compact />)}</View>
-        </Card>
-      ))}
-      {!!notice && <Notice text={notice} />}
-      <View style={{ height: 30 }} />
-    </ScrollView>
-  )
-}
-
 function CanhotoScanner({ photo, onPhoto, onScanned }: { photo: string | null; onPhoto: (uri: string) => void; onScanned: (data: string) => void }) {
   const [permission, requestPermission] = useCameraPermissions()
   const [scanned, setScanned] = useState(false)
@@ -768,58 +518,6 @@ function CanhotoScanner({ photo, onPhoto, onScanned }: { photo: string | null; o
   )
 }
 
-function Card({ children, style }: { children: ReactNode; style?: object }) {
-  return <View style={[styles.card, style]}>{children}</View>
-}
-
-function BrandLogo({ size }: { size: number }) {
-  const dashHeight = Math.max(2, size * 0.065)
-  return (
-    <View
-      accessibilityLabel="Logo Comprove"
-      style={[styles.brandLogo, { width: size, height: size, borderRadius: size / 2 }]}
-    >
-      <View
-        style={[styles.brandLogoShine, {
-          left: size * 0.17,
-          top: size * 0.12,
-          width: size * 0.5,
-          height: Math.max(2, size * 0.1),
-          borderRadius: size,
-        }]}
-      />
-      <View style={[styles.brandLogoDash, {
-        left: size * 0.43,
-        top: (size - dashHeight) / 2,
-        width: size * 0.65,
-        height: dashHeight,
-        borderRadius: dashHeight / 2,
-      }]} />
-    </View>
-  )
-}
-
-function Floating3DImage({ source, style }: { source: ImageSourcePropType; style: StyleProp<ImageStyle> }) {
-  const float = useRef(new Animated.Value(0)).current
-  const tilt = float.interpolate({ inputRange: [-4, 0], outputRange: ['-3deg', '3deg'] })
-  useEffect(() => {
-    const motion = Animated.loop(Animated.sequence([
-      Animated.timing(float, { toValue: -4, duration: 1100, useNativeDriver: true }),
-      Animated.timing(float, { toValue: 0, duration: 1100, useNativeDriver: true }),
-    ]))
-    motion.start()
-    return () => motion.stop()
-  }, [float])
-
-  return (
-    <Animated.Image
-      source={source}
-      resizeMode="contain"
-      style={[style, { transform: [{ perspective: 700 }, { translateY: float }, { rotateY: tilt }] }]}
-    />
-  )
-}
-
 function ModalFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
     // Edge-to-edge (Android 15+): o teclado não redimensiona a janela, então o popup recua sozinho.
@@ -838,66 +536,6 @@ function ModalFrame({ title, onClose, children }: { title: string; onClose: () =
       </View>
     </KeyboardAvoidingView>
   )
-}
-
-function SectionHeading({ title, icon, artwork }: { title: string; icon: keyof typeof Ionicons.glyphMap; artwork?: ImageSourcePropType }) {
-  return (
-    <View style={styles.sectionHeaderRow}>
-      <View style={styles.headingIcon}>
-        {artwork ? <Floating3DImage source={artwork} style={styles.sectionArtwork} /> : <Ionicons name={icon} size={20} color={COLORS.brandDark} />}
-      </View>
-      <Text style={styles.sectionTitle}>{title}</Text>
-    </View>
-  )
-}
-
-function ActionButton({ label, icon, artwork, onPress, disabled, busy }: {
-  label: string
-  icon: keyof typeof Ionicons.glyphMap
-  artwork?: ImageSourcePropType
-  onPress: () => void
-  disabled?: boolean
-  busy?: boolean
-}) {
-  return (
-    <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.actionButton, disabled && styles.actionDisabled, pressed && !disabled && styles.pressed]}>
-      {busy ? <ActivityIndicator color={COLORS.ink} /> : artwork ? <Floating3DImage source={artwork} style={styles.buttonArtwork} /> : <Ionicons name={icon} size={19} color={COLORS.ink} />}
-      <Text style={styles.actionText}>{label}</Text>
-    </Pressable>
-  )
-}
-
-function QuickAction({ label, icon, artwork, badge, disabled, onPress }: {
-  label: string
-  icon: keyof typeof Ionicons.glyphMap
-  artwork?: ImageSourcePropType
-  badge?: string
-  disabled: boolean
-  onPress: () => void
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [styles.quickAction, disabled && styles.quickActionDisabled, pressed && !disabled && styles.pressed]}
-    >
-      {artwork ? <Floating3DImage source={artwork} style={styles.quickArtwork} /> : <Ionicons name={icon} size={24} color={disabled ? COLORS.muted : COLORS.brandDark} />}
-      <Text style={[styles.quickText, disabled && { color: COLORS.muted }]}>{label}</Text>
-      {!!badge && <Text style={[styles.pendingTag, !disabled && styles.readyTag]}>{badge}</Text>}
-    </Pressable>
-  )
-}
-
-function TabButton({ label, icon, active, onPress }: { label: string; icon: keyof typeof Ionicons.glyphMap; active: boolean; onPress: () => void }) {
-  return <Pressable accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={onPress} style={[styles.tabButton, active && styles.tabButtonActive]}>
-    <Ionicons name={icon} size={19} color={active ? COLORS.brandDark : COLORS.muted} /><Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{label}</Text>
-  </Pressable>
-}
-
-function Metric({ label, value, compact }: { label: string; value: number; compact?: boolean }) {
-  return <View style={[styles.metric, compact && styles.metricCompact]}><Text style={styles.metricLabel}>{label.replaceAll('_', ' ')}</Text><Text style={styles.metricValue}>{value}</Text></View>
 }
 
 function RoadTruckSideView() {
@@ -927,19 +565,6 @@ function RoadTruckSideView() {
       ))}
     </View>
   )
-}
-
-function EmptyCard({ text }: { text: string }) {
-  return <View style={styles.emptyCard}><Ionicons name="file-tray-outline" size={24} color={COLORS.muted} /><Text style={styles.emptyText}>{text}</Text></View>
-}
-
-function Notice({ text }: { text: string }) {
-  return <View style={styles.notice}><Ionicons name="information-circle-outline" size={18} color={COLORS.brandDark} /><Text style={styles.noticeText}>{text}</Text></View>
-}
-
-function formatDate(value: string) {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 }
 
 const styles = StyleSheet.create({

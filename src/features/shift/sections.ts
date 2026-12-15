@@ -1,5 +1,5 @@
 // Regras puras do turno: o que aparece na tela a partir do que está no aparelho.
-import type { AccountRow } from '../../db/database'
+import type { AccountRow, SignatureRow } from '../../db/database'
 
 export type DeliveryBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'outros' | 'isopor' | 'agua_de_coco'
 
@@ -77,4 +77,62 @@ export function pendingKeys(actions: PendingAction[]) {
     if (typeof target === 'string' && target) keys.add(pendingKey(tipo, target))
   }
   return keys
+}
+
+export type TurnData = {
+  accounts: AccountRow[]
+  deliveriesWithoutBoxes: { cliente_id: string; cliente: string | null; notas: number }[]
+  pickups: { bubble_id: string; fornecedor: string | null; objeto: string | null; endereco_texto: string | null }[]
+  storeReturns: { cliente_id: string; cliente: string | null; caixas: string | null }[]
+  signatures: SignatureRow[]
+  pendingActions: PendingAction[]
+}
+
+// done: a ação já está na fila deste aparelho.
+export type TurnItem = { key: string; done: boolean } & (
+  | { kind: 'delivery'; group: DeliveryGroup }
+  | { kind: 'noBoxes'; clienteId: string; cliente: string | null; notas: number }
+  | { kind: 'pickup'; id: string; fornecedor: string | null; objeto: string | null; endereco: string | null }
+  | { kind: 'storeReturn'; clienteId: string; cliente: string | null; caixas: string | null }
+  | { kind: 'signature'; signature: SignatureRow }
+)
+
+export type SectionKey = 'deliveries' | 'noBoxes' | 'pickups' | 'storeReturns' | 'signatures'
+export type TurnSection = { key: SectionKey; title: string; empty: string; data: TurnItem[] }
+
+export function buildSections(turn: TurnData): TurnSection[] {
+  const queued = pendingKeys(turn.pendingActions)
+  const done = (type: string, id: string) => queued.has(pendingKey(type, id))
+  const sections: TurnSection[] = [
+    {
+      key: 'deliveries', title: 'Entregas do turno', empty: 'Nenhuma entrega pendente foi encontrada no pacote do turno.',
+      data: groupDeliveries(turn.accounts).map((group) => (
+        { kind: 'delivery', key: `entrega-${group.clienteId}`, group, done: done('entrega_confirmada', group.clienteId) })),
+    },
+    {
+      key: 'noBoxes', title: 'Entregas sem caixas', empty: '',
+      data: turn.deliveriesWithoutBoxes.map((row) => (
+        { kind: 'noBoxes', key: `sem-caixas-${row.cliente_id}`, clienteId: row.cliente_id, cliente: row.cliente, notas: row.notas,
+          done: done('entrega_confirmada', row.cliente_id) })),
+    },
+    {
+      key: 'pickups', title: 'Recolhimentos', empty: 'Nenhum recolhimento pendente no pacote.',
+      data: turn.pickups.map((row) => (
+        { kind: 'pickup', key: `recolhimento-${row.bubble_id}`, id: row.bubble_id, fornecedor: row.fornecedor, objeto: row.objeto,
+          endereco: row.endereco_texto, done: done('recolhimento_feito', row.bubble_id) })),
+    },
+    {
+      key: 'storeReturns', title: 'Retornos lançados pela loja', empty: 'Nenhum retorno da loja aguardando sua conferência.',
+      data: turn.storeReturns.map((row) => (
+        { kind: 'storeReturn', key: `loja-${row.cliente_id}`, clienteId: row.cliente_id, cliente: row.cliente, caixas: row.caixas,
+          done: done('retorno_loja_confirmado', row.cliente_id) })),
+    },
+    {
+      key: 'signatures', title: 'Canhotos pendentes', empty: 'Nenhum canhoto pendente no pacote.',
+      data: turn.signatures.map((signature) => (
+        { kind: 'signature', key: `canhoto-${signature.bubble_id}`, signature, done: done('canhoto_fotografado', signature.bubble_id) })),
+    },
+  ]
+  // "Entregas sem caixas" só aparece quando há alguma.
+  return sections.filter((section) => section.data.length || section.empty)
 }
