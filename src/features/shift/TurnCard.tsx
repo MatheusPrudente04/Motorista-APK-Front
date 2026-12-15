@@ -13,7 +13,7 @@ export type TurnHandlers = {
   onDeliver: (group: DeliveryGroup) => void
   onConfirmWithoutBoxes: (clienteId: string, cliente: string | null) => void
   onPickup: (id: string) => void
-  onStoreReturn: (clienteId: string, caixas: string | null) => void
+  onStoreReturn: (storeReturn: { clienteId: string; cliente: string | null; caixas: string | null }) => void
   onSignature: (signature: SignatureRow) => void
 }
 
@@ -73,7 +73,7 @@ export const TurnCard = memo(function TurnCard({ item, disabled, handlers }: Pro
     case 'storeReturn':
       return <SimpleCard {...shared} title={item.cliente ?? 'Cliente sem nome'} meta="A loja lançou este retorno. Confira as caixas antes de levar."
         label="Conferir retorno" doneLabel="Retorno já conferido" icon="checkmark-circle-outline" artwork={ICONS.boxes as number}
-        onPress={() => handlers.onStoreReturn(item.clienteId, item.caixas)} />
+        onPress={() => handlers.onStoreReturn(item)} />
     case 'signature': {
       const { signature } = item
       return <SimpleCard {...shared} title={`${signature.cliente ?? 'Cliente'} · Nota ${signature.numero_do_documento ?? signature.nota ?? '—'}`}

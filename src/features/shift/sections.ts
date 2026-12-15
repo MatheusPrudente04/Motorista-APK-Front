@@ -12,6 +12,14 @@ export const DELIVERY_BOX_TYPES: { id: DeliveryBoxType; label: string }[] = [
   { id: 'agua_de_coco', label: 'Água de coco' },
 ]
 
+export const STORE_RETURN_BOX_TYPES: { id: string; label: string }[] = [
+  { id: 'bandeja', label: 'Bandeja' },
+  { id: 'caixotao', label: 'Caixotão' },
+  { id: 'maloqueira', label: 'Caixa pq (maloqueira)' },
+  { id: 'isopor', label: 'Isopor' },
+  { id: 'agua_de_coco', label: 'Água de coco' },
+]
+
 export type DeliveryGroup = {
   clienteId: string
   cliente: string

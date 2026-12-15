@@ -25,7 +25,7 @@ const keyExtractor = (item: TurnItem) => item.key
 export const TurnList = memo(function TurnList({ gpsMode, onDeliver, onStoreReturn, onSignature, onCanhotos }: {
   gpsMode: GpsMode | null
   onDeliver: (group: DeliveryGroup) => void
-  onStoreReturn: (clienteId: string, caixas: string | null) => void
+  onStoreReturn: TurnHandlers['onStoreReturn']
   onSignature: (signature: SignatureRow) => void
   onCanhotos: () => void
 }) {
