@@ -22,6 +22,7 @@ import { COLORS, sharedStyles } from './theme'
 import { useShiftActions, useShiftData } from './features/shift/ShiftProvider'
 import { discardFiles, persistFile, persistPhoto } from './features/shift/attachments'
 import { optionalPosition } from './features/shift/location'
+import { DELIVERY_BOX_TYPES, groupDeliveries, parseBoxes, pendingKey, pendingKeys, type DeliveryBoxType } from './features/shift/sections'
 import { api, DEMO_MODE, type Statement } from './services/api'
 import { DEMO_STATEMENT } from './services/demo'
 import { flushEventQueue, flushGpsQueue } from './services/sync'
@@ -29,23 +30,13 @@ import { captureGpsNow, GPS_INTERVAL_MS, startGpsTracking, type GpsMode } from '
 import { getActivePackage, getCachedStatement, addGpsPoint, saveStatement, type SignatureRow } from './db/database'
 
 type Tab = 'turno' | 'extrato'
-type DeliveryBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'outros' | 'isopor' | 'agua_de_coco'
 type StoreReturnBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco'
-type DeliveryGroup = { clienteId: string; cliente: string; rota: string | null; requiresStoreCode: boolean; expected: Record<DeliveryBoxType, number> }
+
 const STORE_RETURN_BOX_TYPES: { id: StoreReturnBoxType; label: string }[] = [
   { id: 'bandeja', label: 'Bandeja' },
   { id: 'caixotao', label: 'Caixotão' },
   { id: 'maloqueira', label: 'Caixa pq (maloqueira)' },
   { id: 'isopor', label: 'Isopor' },
-  { id: 'agua_de_coco', label: 'Água de coco' },
-]
-
-const DELIVERY_BOX_TYPES: { id: DeliveryBoxType; label: string }[] = [
-  { id: 'bandeja', label: 'Bandeja' },
-  { id: 'caixotao', label: 'Caixotão' },
-  { id: 'maloqueira', label: 'Maloqueira' },
-  { id: 'outros', label: 'Outros' },
-  { id: 'isopor', label: 'Isopor / legumes' },
   { id: 'agua_de_coco', label: 'Água de coco' },
 ]
 
@@ -63,7 +54,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   const router = useRouter()
   const [tab, setTab] = useState<Tab>('turno')
   const { accounts, pickups, signatures, deliveriesWithoutBoxes, storeReturns, routeEndId, statement, packageExpiry,
-    pending, pendingDeliveryIds, updatedAt, busy, notice, ready } = useShiftData()
+    pending, pendingActions, updatedAt, busy, notice, ready } = useShiftData()
   const { reload, pullNow, syncNow, submit, setBusy, setNotice, setStatement } = useShiftActions()
   const [storeReturnCustomerId, setStoreReturnCustomerId] = useState<string | null>(null)
   const [storeReturnCounts, setStoreReturnCounts] = useState<Record<StoreReturnBoxType, string>>({ bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '' })
@@ -133,31 +124,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     }
   }, [speedVisible, speedTruckX])
 
-  const deliveryGroups = useMemo<DeliveryGroup[]>(() => {
-    const grouped = new Map<string, DeliveryGroup>()
-    for (const account of accounts) {
-      if (account.codigo_de_operacao !== 'S' || account.confirmacao_do_motorista || !account.cliente_id) continue
-      let group = grouped.get(account.cliente_id)
-      if (!group) {
-        group = {
-          clienteId: account.cliente_id,
-          cliente: account.cliente ?? 'Cliente sem nome',
-          rota: account.rota,
-          requiresStoreCode: false,
-          expected: { bandeja: 0, caixotao: 0, maloqueira: 0, outros: 0, isopor: 0, agua_de_coco: 0 },
-        }
-        grouped.set(account.cliente_id, group)
-      }
-      if (account.exige_codigo_loja) group.requiresStoreCode = true
-      let boxes: Record<string, number> = {}
-      try { boxes = account.caixas ? JSON.parse(account.caixas) as Record<string, number> : {} } catch { /* ignore malformed box cache */ }
-      for (const { id } of DELIVERY_BOX_TYPES) group.expected[id] += Number(boxes[id]) || 0
-    }
-    return [...grouped.values()].map((group) => ({
-      ...group,
-      expected: Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, Math.abs(group.expected[id])])) as Record<DeliveryBoxType, number>,
-    }))
-  }, [accounts])
+  const deliveryGroups = useMemo(() => groupDeliveries(accounts), [accounts])
 
   const captureLocation = async () => {
     setBusy(true)
@@ -273,8 +240,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   }
 
   const openStoreReturn = (clienteId: string, caixas: string | null) => {
-    let boxes: Record<string, number> = {}
-    try { boxes = caixas ? JSON.parse(caixas) as Record<string, number> : {} } catch { /* sem caixas */ }
+    const boxes = parseBoxes(caixas)
     setStoreReturnCounts(Object.fromEntries(STORE_RETURN_BOX_TYPES.map(({ id }) => [id, String(Math.abs(Number(boxes[id]) || 0))])) as Record<StoreReturnBoxType, string>)
     setStoreReturnCustomerId(clienteId)
   }
@@ -345,7 +311,8 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
 
   const packageIsExpired = useMemo(() => !packageExpiry || new Date(packageExpiry) <= new Date(), [packageExpiry])
   const selectedDelivery = deliveryGroups.find((group) => group.clienteId === deliveryCustomerId)
-  const pendingDeliverySet = useMemo(() => new Set(pendingDeliveryIds), [pendingDeliveryIds])
+  const queued = useMemo(() => pendingKeys(pendingActions), [pendingActions])
+  const isQueued = (type: string, id: string) => queued.has(pendingKey(type, id))
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -412,8 +379,8 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
               label="Fim de rota"
               icon="flag-outline"
               artwork={ICONS.truck}
-              badge={routeEndId ? undefined : 'Concluído'}
-              disabled={!routeEndId}
+              badge={!routeEndId ? 'Concluído' : isQueued('rota_encerrada', routeEndId) ? 'A enviar' : undefined}
+              disabled={!routeEndId || isQueued('rota_encerrada', routeEndId)}
               onPress={() => void closeRoute()}
             />
           </View>
@@ -428,8 +395,8 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
                 </View>
                 <Text style={styles.cardMeta}>Contagem esperada das saídas pendentes:</Text>
                 <View style={styles.boxGrid}>{DELIVERY_BOX_TYPES.filter(({ id }) => group.expected[id] > 0).map(({ id, label }) => <Metric key={id} label={label} value={group.expected[id]} compact />)}</View>
-                {pendingDeliverySet.has(group.clienteId) && <Text style={styles.cardMeta}>{DEMO_MODE ? 'Entrega salva no aparelho · modo demonstração (não enviada).' : 'Entrega e foto aguardam sincronização.'}</Text>}
-                <ActionButton label={pendingDeliverySet.has(group.clienteId) ? 'Entrega já registrada' : 'Conferir e confirmar entrega'} icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired || pendingDeliverySet.has(group.clienteId)} onPress={() => {
+                {isQueued('entrega_confirmada', group.clienteId) && <Text style={styles.cardMeta}>{DEMO_MODE ? 'Entrega salva no aparelho · modo demonstração (não enviada).' : 'Entrega e foto aguardam sincronização.'}</Text>}
+                <ActionButton label={isQueued('entrega_confirmada', group.clienteId) ? 'Entrega já registrada' : 'Conferir e confirmar entrega'} icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired || isQueued('entrega_confirmada', group.clienteId)} onPress={() => {
                   setDeliveryCustomerId(group.clienteId)
                   setDeliveryCounts(Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, String(group.expected[id])])) as Record<DeliveryBoxType, string>)
                   setDeliveryPhotoUri(null)
@@ -445,9 +412,9 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
               <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente sem nome'}</Text>
               <Text style={styles.cardMeta}>{item.notas} nota(s) do dia · sem saída de caixas</Text>
               <ActionButton
-                label={pendingDeliverySet.has(item.cliente_id) ? 'Entrega já registrada' : 'Confirmar entrega'}
+                label={isQueued('entrega_confirmada', item.cliente_id) ? 'Entrega já registrada' : 'Confirmar entrega'}
                 icon="arrow-forward-circle-outline"
-                disabled={busy || packageIsExpired || pendingDeliverySet.has(item.cliente_id)}
+                disabled={busy || packageIsExpired || isQueued('entrega_confirmada', item.cliente_id)}
                 onPress={() => void confirmWithoutBoxes(item.cliente_id, item.cliente)}
               />
             </Card>
@@ -458,7 +425,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
             <Card key={pickup.bubble_id} style={styles.listCard}>
               <Text style={styles.cardTitle}>{pickup.fornecedor ?? 'Fornecedor'}</Text>
               <Text style={styles.cardMeta}>{pickup.objeto ?? 'Caixa'} · {pickup.endereco_texto ?? 'Endereço não informado'}</Text>
-              <ActionButton label="Marcar recolhido" icon="checkmark-outline" artwork={ICONS.cash} disabled={busy || packageIsExpired} onPress={() => void submit({ type: 'recolhimento_feito', label: 'Recolhimento', payload: { recolhimento_id: pickup.bubble_id, recolhido: true } })} />
+              <ActionButton label={isQueued('recolhimento_feito', pickup.bubble_id) ? 'Recolhimento já registrado' : 'Marcar recolhido'} icon="checkmark-outline" artwork={ICONS.cash} disabled={busy || packageIsExpired || isQueued('recolhimento_feito', pickup.bubble_id)} onPress={() => void submit({ type: 'recolhimento_feito', label: 'Recolhimento', payload: { recolhimento_id: pickup.bubble_id, recolhido: true } })} />
             </Card>
           ))}
 
@@ -469,7 +436,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
               <Card key={`loja-${item.cliente_id}`} style={styles.listCard}>
                 <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente sem nome'}</Text>
                 <Text style={styles.cardMeta}>A loja lançou este retorno. Confira as caixas antes de levar.</Text>
-                <ActionButton label="Conferir retorno" icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired}
+                <ActionButton label={isQueued('retorno_loja_confirmado', item.cliente_id) ? 'Retorno já conferido' : 'Conferir retorno'} icon="checkmark-circle-outline" artwork={ICONS.boxes} disabled={busy || packageIsExpired || isQueued('retorno_loja_confirmado', item.cliente_id)}
                   onPress={() => openStoreReturn(item.cliente_id, item.caixas)} />
               </Card>
             ))}
@@ -481,7 +448,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
             <Card key={item.bubble_id} style={styles.listCard}>
               <Text style={styles.cardTitle}>{item.cliente ?? 'Cliente'} · Nota {item.numero_do_documento ?? item.nota ?? '—'}</Text>
               <Text style={styles.cardMeta}>Código do cliente {item.codigo_cliente ?? '—'}</Text>
-              <ActionButton label="Fotografar canhoto" icon="camera-outline" artwork={ICONS.canhoto} disabled={busy || packageIsExpired} onPress={() => {
+              <ActionButton label={isQueued('canhoto_fotografado', item.bubble_id) ? 'Canhoto já registrado' : 'Fotografar canhoto'} icon="camera-outline" artwork={ICONS.canhoto} disabled={busy || packageIsExpired || isQueued('canhoto_fotografado', item.bubble_id)} onPress={() => {
                 setCanhotoCode(item.codigo_cliente ?? '')
                 setCanhotoSignatureId(item.bubble_id)
                 setCanhotoVisible(true)

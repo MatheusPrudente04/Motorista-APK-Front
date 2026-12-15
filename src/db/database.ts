@@ -357,17 +357,12 @@ export async function pendingEventCount(db: SQLiteDatabase) {
   return row?.count ?? 0
 }
 
-export async function pendingDeliveryCustomers(db: SQLiteDatabase) {
-  const rows = await db.getAllAsync<{ payload: string }>(
-    `SELECT e.payload FROM evento_pendente e JOIN pacote_dados p ON p.id = e.pacote_id
-     WHERE p.status = 'ativo' AND e.tipo = 'entrega_confirmada' AND e.status IN ('pendente', 'enviado')`,
+// Ações do turno ativo que ainda não foram confirmadas pelo servidor.
+export async function getPendingActions(db: SQLiteDatabase) {
+  return db.getAllAsync<{ tipo: string; payload: string }>(
+    `SELECT e.tipo, e.payload FROM evento_pendente e JOIN pacote_dados p ON p.id = e.pacote_id
+     WHERE p.status = 'ativo' AND e.status IN ('pendente', 'enviado')`,
   )
-  return [...new Set(rows.flatMap(({ payload }) => {
-    try {
-      const customerId = (JSON.parse(payload) as Record<string, unknown>).cliente_id
-      return typeof customerId === 'string' ? [customerId] : []
-    } catch { return [] }
-  }))]
 }
 
 export async function addGpsPoint(db: SQLiteDatabase, packageId: string, point: { latitude: number; longitude: number; speed: number | null; recordedAt: string }) {

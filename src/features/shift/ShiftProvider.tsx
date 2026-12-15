@@ -3,13 +3,14 @@ import { AppState } from 'react-native'
 import { useFocusEffect } from 'expo-router'
 import { useSQLiteContext } from 'expo-sqlite'
 import { getAccounts, getActivePackage, getCachedStatement, getDeliveriesWithoutBoxes, getPickups, getRouteEnd,
-  getSignatures, getStoreReturns, pendingDeliveryCustomers, pendingEventCount, savePull, saveStatement } from '../../db/database'
+  getPendingActions, getSignatures, getStoreReturns, pendingEventCount, savePull, saveStatement } from '../../db/database'
 import { api, DEMO_MODE, type Statement } from '../../services/api'
 import { DEMO_PULL, DEMO_TOKEN } from '../../services/demo'
 import { getDeviceId } from '../../services/device'
 import { GPS_INTERVAL_MS } from '../../services/gpsTracker'
 import { flushEventQueue, flushGpsQueue } from '../../services/sync'
 import { submitEvent, type EventInput } from './events'
+import type { PendingAction } from './sections'
 
 // Pull em segundo plano para o aparelho ter o turno e o extrato atualizados quando ficar sem sinal.
 const BACKGROUND_PULL_MS = 15 * 60 * 1000
@@ -23,13 +24,13 @@ type Turn = {
   routeEndId: string | null
   packageExpiry: string | null
   pending: number
-  pendingDeliveryIds: string[]
+  pendingActions: PendingAction[]
   updatedAt: string | null
 }
 
 const EMPTY_TURN: Turn = {
   accounts: [], pickups: [], signatures: [], deliveriesWithoutBoxes: [], storeReturns: [],
-  routeEndId: null, packageExpiry: null, pending: 0, pendingDeliveryIds: [], updatedAt: null,
+  routeEndId: null, packageExpiry: null, pending: 0, pendingActions: [], updatedAt: null,
 }
 
 const errorText = (cause: unknown, fallback: string) => (cause instanceof Error ? cause.message : fallback)
@@ -45,15 +46,15 @@ function useShiftState(token: string) {
   const inFlight = useRef<Promise<void> | null>(null)
 
   const reload = useCallback(async () => {
-    const [packageRow, accounts, pickups, signatures, routeEnd, cached, pending, pendingDeliveryIds, stamp,
+    const [packageRow, accounts, pickups, signatures, routeEnd, cached, pending, pendingActions, stamp,
       deliveriesWithoutBoxes, storeReturns] = await Promise.all([
       getActivePackage(db), getAccounts(db), getPickups(db), getSignatures(db), getRouteEnd(db), getCachedStatement(db),
-      pendingEventCount(db), pendingDeliveryCustomers(db),
+      pendingEventCount(db), getPendingActions(db),
       db.getFirstAsync<{ atualizado_em: string }>('SELECT atualizado_em FROM sync_estado WHERE id = 1'),
       getDeliveriesWithoutBoxes(db), getStoreReturns(db),
     ])
     setTurn({
-      accounts, pickups, signatures, deliveriesWithoutBoxes, storeReturns, pending, pendingDeliveryIds,
+      accounts, pickups, signatures, deliveriesWithoutBoxes, storeReturns, pending, pendingActions,
       routeEndId: routeEnd?.bubble_id ?? null,
       packageExpiry: packageRow?.expires_at ?? null,
       updatedAt: stamp?.atualizado_em ?? null,
