@@ -137,12 +137,22 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     reload().catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Não foi possível atualizar o turno.'))
   }, [reload]))
 
+  const flushQueues = useCallback(async () => {
+    if (DEMO_MODE) return
+    try {
+      await flushEventQueue(db, token)
+      await flushGpsQueue(db, token)
+      await reload()
+    } catch { /* tenta de novo no próximo ciclo */ }
+  }, [db, reload, token])
+
   const pullNow = useCallback(async (silent = false) => {
     lastPullAt.current = Date.now()
     if (silent) {
       // Atualização de fundo: não ocupa a tela; sem sinal, segue com o que já está no aparelho.
       if (DEMO_MODE) return
       try {
+        await flushQueues()
         const pull = await api.pull(token)
         await savePull(db, pull, token, await getDeviceId())
         await api.statement(token).then((statement) => saveStatement(db, statement)).catch(() => undefined)
@@ -163,6 +173,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
         setNotice('Modo sem API · dados locais prontos para teste.')
         return
       }
+      await flushQueues()
       const deviceId = await getDeviceId()
       const pull = await api.pull(token)
       await savePull(db, pull, token, deviceId)
@@ -172,7 +183,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
       setNotice(error instanceof Error ? error.message : 'Não foi possível atualizar o turno.')
       await reload()
     } finally { setBusy(false) }
-  }, [db, reload, token])
+  }, [db, flushQueues, reload, token])
 
   useEffect(() => {
     void reload().then(async () => {
@@ -213,6 +224,16 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     })
     return () => { clearInterval(timer); subscription.remove() }
   }, [pullNow])
+
+  // Registros feitos sem sinal saem ao abrir o turno, ao voltar para o app e a cada 5 minutos.
+  useEffect(() => {
+    void flushQueues()
+    const timer = setInterval(() => void flushQueues(), GPS_INTERVAL_MS)
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void flushQueues()
+    })
+    return () => { clearInterval(timer); subscription.remove() }
+  }, [flushQueues])
 
   useEffect(() => {
     if (!speedVisible) return

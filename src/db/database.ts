@@ -146,6 +146,22 @@ export async function savePull(db: SQLiteDatabase, pull: PullResponse, token: st
   })
 }
 
+export const driverIdOf = (token: string) => readJwtClaims(token).sub ?? ''
+
+// Outro motorista no mesmo aparelho: o turno anterior some da tela, mas a fila dele fica guardada até ele voltar.
+export async function switchDriver(db: SQLiteDatabase, driverId: string) {
+  const other = await db.getFirstAsync(
+    "SELECT 1 FROM pacote_dados WHERE status = 'ativo' AND driver_id <> ? LIMIT 1", driverId,
+  )
+  if (!other) return
+  await db.withTransactionAsync(async () => {
+    // Apaga na ordem inversa da declaração no schema (filhos antes dos pais).
+    for (const table of [...MIRROR_TABLES].reverse()) await db.runAsync(`DELETE FROM "${table}"`)
+    await db.runAsync('DELETE FROM cache_consulta')
+    await db.runAsync("UPDATE pacote_dados SET status = 'revogado' WHERE driver_id <> ?", driverId)
+  })
+}
+
 export async function getActivePackage(db: SQLiteDatabase) {
   return db.getFirstAsync<PackageRow>(
     `SELECT id, pacote_assinado, expires_at, device_id, status FROM pacote_dados
@@ -270,12 +286,13 @@ export async function removePendingFilesForEvent(db: SQLiteDatabase, eventId: st
   return rows.map((row) => row.caminho_local)
 }
 
-export async function pendingEvents(db: SQLiteDatabase) {
+export async function pendingEvents(db: SQLiteDatabase, driverId: string) {
   return db.getAllAsync<PendingEventRow>(
     `SELECT e.id, e.pacote_id, e.tipo, e.sequencia, e.ocorrido_em, e.payload, e.status, e.motivo,
             p.pacote_assinado, p.device_id
      FROM evento_pendente e JOIN pacote_dados p ON p.id = e.pacote_id
-     WHERE e.status IN ('pendente', 'enviado') ORDER BY e.sequencia LIMIT 50`,
+     WHERE e.status IN ('pendente', 'enviado') AND p.driver_id = ? ORDER BY p.generated_at, e.sequencia LIMIT 50`,
+    driverId,
   )
 }
 
@@ -289,7 +306,8 @@ export async function getEventState(db: SQLiteDatabase, id: string) {
 
 export async function hasPendingAction(db: SQLiteDatabase, type: string, targetId: string) {
   const events = await db.getAllAsync<{ payload: string }>(
-    "SELECT payload FROM evento_pendente WHERE tipo = ? AND status IN ('pendente', 'enviado')", type,
+    `SELECT e.payload FROM evento_pendente e JOIN pacote_dados p ON p.id = e.pacote_id
+     WHERE p.status = 'ativo' AND e.tipo = ? AND e.status IN ('pendente', 'enviado')`, type,
   )
   return events.some(({ payload }) => {
     try { return Object.values(JSON.parse(payload) as Record<string, unknown>).includes(targetId) } catch { return false }
@@ -333,15 +351,16 @@ export async function markEventAttempt(db: SQLiteDatabase, id: string) {
 
 export async function pendingEventCount(db: SQLiteDatabase) {
   const row = await db.getFirstAsync<{ count: number }>(
-    "SELECT COUNT(*) AS count FROM evento_pendente WHERE status IN ('pendente', 'enviado')",
+    `SELECT COUNT(*) AS count FROM evento_pendente e JOIN pacote_dados p ON p.id = e.pacote_id
+     WHERE p.status = 'ativo' AND e.status IN ('pendente', 'enviado')`,
   )
   return row?.count ?? 0
 }
 
 export async function pendingDeliveryCustomers(db: SQLiteDatabase) {
   const rows = await db.getAllAsync<{ payload: string }>(
-    `SELECT payload FROM evento_pendente
-     WHERE tipo = 'entrega_confirmada' AND status IN ('pendente', 'enviado')`,
+    `SELECT e.payload FROM evento_pendente e JOIN pacote_dados p ON p.id = e.pacote_id
+     WHERE p.status = 'ativo' AND e.tipo = 'entrega_confirmada' AND e.status IN ('pendente', 'enviado')`,
   )
   return [...new Set(rows.flatMap(({ payload }) => {
     try {
@@ -358,21 +377,20 @@ export async function addGpsPoint(db: SQLiteDatabase, packageId: string, point: 
   )
 }
 
-export async function nextGpsBatch(db: SQLiteDatabase) {
-  let lot = await db.getFirstAsync<{ lote_id: string }>(
-    "SELECT lote_id FROM ponto_gps WHERE lote_id IS NOT NULL AND status = 'pendente' ORDER BY id LIMIT 1",
+export async function nextGpsBatch(db: SQLiteDatabase, driverId: string) {
+  const next = await db.getFirstAsync<{ lote_id: string | null; pacote_id: string }>(
+    `SELECT g.lote_id, g.pacote_id FROM ponto_gps g JOIN pacote_dados p ON p.id = g.pacote_id
+     WHERE g.status = 'pendente' AND p.driver_id = ? ORDER BY g.lote_id IS NULL, g.id LIMIT 1`, driverId,
   )
-  if (!lot) {
-    const id = await db.getFirstAsync<{ id: number }>("SELECT id FROM ponto_gps WHERE lote_id IS NULL AND status = 'pendente' ORDER BY id LIMIT 1")
-    if (!id) return null
-    const batchId = crypto.randomUUID()
-    await db.withTransactionAsync(async () => {
-      await db.runAsync(
-        `UPDATE ponto_gps SET lote_id = ? WHERE id IN
-         (SELECT id FROM ponto_gps WHERE lote_id IS NULL AND status = 'pendente' ORDER BY id LIMIT 500)`, batchId,
-      )
-    })
-    lot = { lote_id: batchId }
+  if (!next) return null
+  const lot = { lote_id: next.lote_id ?? Crypto.randomUUID() }
+  if (!next.lote_id) {
+    // Um lote leva pontos de um pacote só: o envio usa a assinatura desse pacote.
+    await db.runAsync(
+      `UPDATE ponto_gps SET lote_id = ? WHERE id IN
+       (SELECT id FROM ponto_gps WHERE lote_id IS NULL AND status = 'pendente' AND pacote_id = ? ORDER BY id LIMIT 500)`,
+      lot.lote_id, next.pacote_id,
+    )
   }
   const points = await db.getAllAsync<{
     id: number; pacote_id: string; latitude: number; longitude: number; velocidade: number | null; ocorrido_em: string
