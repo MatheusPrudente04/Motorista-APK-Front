@@ -6,7 +6,7 @@ import {
   type ImageSourcePropType,
   type ScrollViewInstance,
 } from 'react-native'
-import { useFocusEffect, useRouter } from 'expo-router'
+import { useRouter } from 'expo-router'
 import { useSQLiteContext } from 'expo-sqlite'
 import { Directory, File, Paths } from 'expo-file-system'
 import { SafeAreaView } from 'react-native-safe-area-context'
@@ -20,29 +20,21 @@ import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, 
 import { ICONS } from './assets3d'
 import { Overlay } from './components/Overlay'
 import { COLORS, sharedStyles } from './theme'
+import { useShiftActions, useShiftData } from './features/shift/ShiftProvider'
 import { api, DEMO_MODE, type Statement } from './services/api'
-import { DEMO_PULL, DEMO_STATEMENT, DEMO_TOKEN } from './services/demo'
-import { getDeviceId } from './services/device'
+import { DEMO_STATEMENT } from './services/demo'
 import { flushEventQueue, flushGpsQueue } from './services/sync'
 import { captureGpsNow, GPS_INTERVAL_MS, startGpsTracking, type GpsMode } from './services/gpsTracker'
 import { reasonMessage } from './services/messages'
-import { savePull, getAccounts, getActivePackage, getCachedStatement,
-  getEventState, getPickups, getRouteEnd, getSignatures, addGpsPoint, saveStatement,
-  enqueueEvent, hasPendingAction, applyLocalEvent, pendingDeliveryCustomers, pendingEventCount,
-  getDeliveriesWithoutBoxes, getStoreReturns,
+import { getActivePackage, getCachedStatement, getEventState, addGpsPoint, saveStatement,
+  enqueueEvent, hasPendingAction, applyLocalEvent,
   type QueuedFile, type SignatureRow } from './db/database'
 
-type Account = Awaited<ReturnType<typeof getAccounts>>[number]
-type Pickup = Awaited<ReturnType<typeof getPickups>>[number]
-type Signature = Awaited<ReturnType<typeof getSignatures>>[number]
 type Tab = 'turno' | 'extrato'
 type DeliveryBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'outros' | 'isopor' | 'agua_de_coco'
 type StoreReturnBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco'
 type DeliveryGroup = { clienteId: string; cliente: string; rota: string | null; requiresStoreCode: boolean; expected: Record<DeliveryBoxType, number> }
 type QueuedAttachment = QueuedFile
-// Pull em segundo plano para o aparelho ter o turno e o extrato atualizados quando ficar sem sinal.
-const BACKGROUND_PULL_MS = 15 * 60 * 1000
-
 const STORE_RETURN_BOX_TYPES: { id: StoreReturnBoxType; label: string }[] = [
   { id: 'bandeja', label: 'Bandeja' },
   { id: 'caixotao', label: 'Caixotão' },
@@ -73,11 +65,9 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   const db = useSQLiteContext()
   const router = useRouter()
   const [tab, setTab] = useState<Tab>('turno')
-  const [accounts, setAccounts] = useState<Account[]>([])
-  const [pickups, setPickups] = useState<Pickup[]>([])
-  const [signatures, setSignatures] = useState<Signature[]>([])
-  const [deliveriesWithoutBoxes, setDeliveriesWithoutBoxes] = useState<Awaited<ReturnType<typeof getDeliveriesWithoutBoxes>>>([])
-  const [storeReturns, setStoreReturns] = useState<Awaited<ReturnType<typeof getStoreReturns>>>([])
+  const { accounts, pickups, signatures, deliveriesWithoutBoxes, storeReturns, routeEndId, statement, packageExpiry,
+    pending, pendingDeliveryIds, updatedAt, busy, notice, ready } = useShiftData()
+  const { reload, pullNow, syncNow, setBusy, setNotice, setStatement } = useShiftActions()
   const [storeReturnCustomerId, setStoreReturnCustomerId] = useState<string | null>(null)
   const [storeReturnCounts, setStoreReturnCounts] = useState<Record<StoreReturnBoxType, string>>({ bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '' })
   const [gpsMode, setGpsMode] = useState<GpsMode | null>(null)
@@ -88,15 +78,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   const [deliveryAudioUri, setDeliveryAudioUri] = useState<string | null>(null)
   const [recording, setRecording] = useState(false)
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY)
-  const lastPullAt = useRef(0)
-  const [routeEndId, setRouteEndId] = useState<string | null>(null)
-  const [statement, setStatement] = useState<Statement | null>(null)
-  const [packageExpiry, setPackageExpiry] = useState<string | null>(null)
-  const [pending, setPending] = useState(0)
-  const [pendingDeliveryIds, setPendingDeliveryIds] = useState<string[]>([])
-  const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState('')
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null)
   const [settingsVisible, setSettingsVisible] = useState(false)
   const [logoutRequested, setLogoutRequested] = useState(false)
   const [speedVisible, setSpeedVisible] = useState(false)
@@ -112,87 +93,8 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   const canhotoSectionY = useRef(0)
   const statementSectionY = useRef(0)
 
-  const reload = useCallback(async () => {
-    const [packageRow, accountRows, pickupRows, signatureRows, routeEnd, cached, pendingCount, pendingDeliveryIdsNow, stamp,
-      withoutBoxes, storeReturnRows] = await Promise.all([
-      getActivePackage(db), getAccounts(db), getPickups(db), getSignatures(db), getRouteEnd(db), getCachedStatement(db),
-      pendingEventCount(db), pendingDeliveryCustomers(db), db.getFirstAsync<{ atualizado_em: string }>('SELECT atualizado_em FROM sync_estado WHERE id = 1'),
-      getDeliveriesWithoutBoxes(db), getStoreReturns(db),
-    ])
-    setDeliveriesWithoutBoxes(withoutBoxes)
-    setStoreReturns(storeReturnRows)
-    setAccounts(accountRows)
-    setPickups(pickupRows)
-    setSignatures(signatureRows)
-    setRouteEndId(routeEnd?.bubble_id ?? null)
-    setPackageExpiry(packageRow?.expires_at ?? null)
-    setPending(pendingCount)
-    setPendingDeliveryIds(pendingDeliveryIdsNow)
-    setStatement(cached)
-    setUpdatedAt(stamp?.atualizado_em ?? null)
-  }, [db])
-
-  // Ao voltar de um formulário (outra rota), o turno relê o que foi gravado no aparelho.
-  useFocusEffect(useCallback(() => {
-    reload().catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Não foi possível atualizar o turno.'))
-  }, [reload]))
-
-  const flushQueues = useCallback(async () => {
-    if (DEMO_MODE) return
-    try {
-      await flushEventQueue(db, token)
-      await flushGpsQueue(db, token)
-      await reload()
-    } catch { /* tenta de novo no próximo ciclo */ }
-  }, [db, reload, token])
-
-  const pullNow = useCallback(async (silent = false) => {
-    lastPullAt.current = Date.now()
-    if (silent) {
-      // Atualização de fundo: não ocupa a tela; sem sinal, segue com o que já está no aparelho.
-      if (DEMO_MODE) return
-      try {
-        await flushQueues()
-        const pull = await api.pull(token)
-        await savePull(db, pull, token, await getDeviceId())
-        await api.statement(token).then((statement) => saveStatement(db, statement)).catch(() => undefined)
-        await reload()
-      } catch { /* sem conexão */ }
-      return
-    }
-    setBusy(true)
-    setNotice('Baixando o turno…')
-    try {
-      if (DEMO_MODE) {
-        const active = await getActivePackage(db)
-        if (!active || new Date(active.expires_at) <= new Date()) {
-          const deviceId = await getDeviceId()
-          await savePull(db, DEMO_PULL, DEMO_TOKEN, deviceId)
-        }
-        await reload()
-        setNotice('Modo sem API · dados locais prontos para teste.')
-        return
-      }
-      await flushQueues()
-      const deviceId = await getDeviceId()
-      const pull = await api.pull(token)
-      await savePull(db, pull, token, deviceId)
-      await reload()
-      setNotice(`Turno atualizado · ${pull.tabelas.reduce((sum, table) => sum + table.linhas.length, 0)} registros`)
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Não foi possível atualizar o turno.')
-      await reload()
-    } finally { setBusy(false) }
-  }, [db, flushQueues, reload, token])
-
-  useEffect(() => {
-    void reload().then(async () => {
-      // O aviso de velocidade abre depois do primeiro carregamento, não no mesmo quadro em que o login sai da tela.
-      setSpeedVisible(true)
-      const active = await getActivePackage(db)
-      if (!active || new Date(active.expires_at) <= new Date()) await pullNow()
-    }).catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Não foi possível abrir os dados do turno.'))
-  }, [db, pullNow, reload])
+  // O aviso de velocidade abre depois do primeiro carregamento, não no mesmo quadro em que o login sai da tela.
+  useEffect(() => { if (ready) setSpeedVisible(true) }, [ready])
 
   useEffect(() => {
     if (logoutRequested && !settingsVisible) void onLogout()
@@ -215,25 +117,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     }).catch(() => setGpsMode('negado'))
     return () => { if (timer) clearInterval(timer) }
   }, [db, token])
-
-  // Histórico para o offline: baixa o turno e o extrato de tempos em tempos e ao voltar para o app.
-  useEffect(() => {
-    const timer = setInterval(() => void pullNow(true), BACKGROUND_PULL_MS)
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && Date.now() - lastPullAt.current > BACKGROUND_PULL_MS) void pullNow(true)
-    })
-    return () => { clearInterval(timer); subscription.remove() }
-  }, [pullNow])
-
-  // Registros feitos sem sinal saem ao abrir o turno, ao voltar para o app e a cada 5 minutos.
-  useEffect(() => {
-    void flushQueues()
-    const timer = setInterval(() => void flushQueues(), GPS_INTERVAL_MS)
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void flushQueues()
-    })
-    return () => { clearInterval(timer); subscription.remove() }
-  }, [flushQueues])
 
   useEffect(() => {
     if (!speedVisible) return
@@ -278,34 +161,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
       expected: Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, Math.abs(group.expected[id])])) as Record<DeliveryBoxType, number>,
     }))
   }, [accounts])
-
-  const syncNow = async () => {
-    setBusy(true)
-    if (DEMO_MODE) {
-      try {
-        await reload()
-        setNotice('Modo demonstração: a sincronização com o servidor está desativada.')
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : 'Não foi possível atualizar os dados locais.')
-      } finally {
-        setBusy(false)
-      }
-      return
-    }
-    setNotice('Sincronizando eventos e GPS…')
-    try {
-      const events = await flushEventQueue(db, token)
-      const gps = await flushGpsQueue(db, token)
-      await reload()
-      const queued = events.pending || gps.pending
-      setNotice(queued
-        ? events.error ?? gps.error ?? 'Há registros aguardando conexão.'
-        : `Sincronização concluída · ${events.sent} eventos · ${gps.batches} lotes de GPS${events.rejected ? ` · ${events.rejected} recusados` : ''}`)
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Falha ao sincronizar.')
-      await reload()
-    } finally { setBusy(false) }
-  }
 
   const submitEvent = async (
     type: string,
