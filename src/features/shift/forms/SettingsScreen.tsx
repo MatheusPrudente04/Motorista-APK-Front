@@ -1,18 +1,19 @@
 import { Alert, Text } from 'react-native'
 import { DEMO_MODE } from '../../../services/api'
+import { FormScreen } from '../../../shared/ui/FormScreen'
+import { useSession } from '../../auth/SessionProvider'
 import { ActionButton, text } from '../ui'
-import { ModalFrame } from './ModalFrame'
 
-export function SettingsPopup({ onClose, onLogout }: { onClose: () => void; onLogout: () => Promise<void> }) {
+export function SettingsScreen() {
+  const { signOut } = useSession()
   const confirmLogout = () => Alert.alert('Sessão', 'Deseja sair do aplicativo?', [
     { text: 'Cancelar', style: 'cancel' },
-    { text: 'Sair', style: 'destructive', onPress: () => void onLogout() },
+    { text: 'Sair', style: 'destructive', onPress: () => void signOut() },
   ])
   return (
-    <ModalFrame title="Configurações" onClose={onClose}>
+    <FormScreen>
       <Text style={text.meta}>{DEMO_MODE ? 'Modo de demonstração · dados fictícios e locais' : 'Sessão do motorista'}</Text>
-      <ActionButton label="Fechar" icon="close-outline" onPress={onClose} />
       <ActionButton label="Sair do aplicativo" icon="log-out-outline" onPress={confirmLogout} />
-    </ModalFrame>
+    </FormScreen>
   )
 }

@@ -1,5 +1,6 @@
 import { memo, useCallback, useMemo } from 'react'
 import { SectionList, StyleSheet, type ImageSourcePropType } from 'react-native'
+import { router } from 'expo-router'
 import { ICONS } from '../../assets3d'
 import type { SignatureRow } from '../../db/database'
 import type { GpsMode } from '../../services/gpsTracker'
@@ -21,14 +22,13 @@ const HEADINGS: Record<SectionKey, { icon: IconName; artwork: ImageSourcePropTyp
 
 const keyExtractor = (item: TurnItem) => item.key
 
-// memo: digitar num popup do turno não redesenha a lista.
-export const TurnList = memo(function TurnList({ gpsMode, onDeliver, onStoreReturn, onSignature, onCanhotos }: {
-  gpsMode: GpsMode | null
-  onDeliver: (group: DeliveryGroup) => void
-  onStoreReturn: TurnHandlers['onStoreReturn']
-  onSignature: (signature: SignatureRow) => void
-  onCanhotos: () => void
-}) {
+// Fora do componente: não mudam entre renders, e o memo dos cartões continua valendo.
+const openDelivery = (group: DeliveryGroup) => router.navigate({ pathname: '/entrega', params: { cliente: group.clienteId } })
+const openStoreReturn: TurnHandlers['onStoreReturn'] = ({ clienteId }) => router.navigate({ pathname: '/retorno-loja', params: { cliente: clienteId } })
+const openSignature = (signature: SignatureRow) => router.navigate({ pathname: '/canhoto', params: { id: signature.bubble_id } })
+const openCanhotos = () => router.navigate('/canhoto')
+
+export const TurnList = memo(function TurnList({ gpsMode }: { gpsMode: GpsMode | null }) {
   const { accounts, deliveriesWithoutBoxes, pickups, storeReturns, signatures, pendingActions, routeEndId,
     packageExpiry, updatedAt, busy } = useShiftData()
   const { submit, pullNow, setNotice } = useShiftActions()
@@ -58,8 +58,8 @@ export const TurnList = memo(function TurnList({ gpsMode, onDeliver, onStoreRetu
   }
 
   const handlers = useMemo<TurnHandlers>(
-    () => ({ onDeliver, onStoreReturn, onSignature, onPickup, onConfirmWithoutBoxes: (id, name) => void onConfirmWithoutBoxes(id, name) }),
-    [onDeliver, onStoreReturn, onSignature, onPickup, onConfirmWithoutBoxes],
+    () => ({ onDeliver: openDelivery, onStoreReturn: openStoreReturn, onSignature: openSignature, onPickup, onConfirmWithoutBoxes: (id, name) => void onConfirmWithoutBoxes(id, name) }),
+    [onPickup, onConfirmWithoutBoxes],
   )
   const renderItem = useCallback(({ item }: { item: TurnItem }) => <TurnCard item={item} disabled={disabled} handlers={handlers} />, [disabled, handlers])
 
@@ -73,7 +73,7 @@ export const TurnList = memo(function TurnList({ gpsMode, onDeliver, onStoreRetu
       ListHeaderComponent={
         <TurnHeader updatedAt={updatedAt} signatureCount={signatures.length} routeEndId={routeEndId} busy={busy}
           routeQueued={!!routeEndId && queued.has(pendingKey('rota_encerrada', routeEndId))}
-          onPull={() => void pullNow()} onCanhotos={onCanhotos} onCloseRoute={() => void closeRoute()} />
+          onPull={() => void pullNow()} onCanhotos={openCanhotos} onCloseRoute={() => void closeRoute()} />
       }
       ListFooterComponent={<TurnFooter gpsMode={gpsMode} disabled={disabled} />}
       stickySectionHeadersEnabled={false}

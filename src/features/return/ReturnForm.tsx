@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Alert, StyleSheet, Text } from 'react-native'
-import { useRouter } from 'expo-router'
 import { useSQLiteContext } from 'expo-sqlite'
 import { getActivePackage, getDueLicenseNotice, getReturnCustomers } from '../../db/database'
 import { FormScreen } from '../../shared/ui/FormScreen'
@@ -11,14 +10,17 @@ import { COLORS } from '../../theme'
 import { useSession } from '../auth/SessionProvider'
 import { submitEvent } from '../shift/events'
 import { requireCurrentPosition } from '../shift/location'
-import { CustomerPicker, type ReturnCustomer } from './CustomerPicker'
+import { useShiftActions } from '../shift/ShiftProvider'
+import { useCloseScreen } from '../shift/useCloseScreen'
+import { CustomerOption, CustomerPicker, type ReturnCustomer } from './CustomerPicker'
 import { BOX_TYPES, buildReturnPayload, emptyBoxCounts } from './returnPayload'
 
 const errorText = (cause: unknown, fallback: string) => (cause instanceof Error ? cause.message : fallback)
 
 export function ReturnForm() {
   const db = useSQLiteContext()
-  const router = useRouter()
+  const close = useCloseScreen()
+  const { reload } = useShiftActions()
   const { state } = useSession()
   const token = state.status === 'signedIn' ? state.session.token : ''
   const [customers, setCustomers] = useState<ReturnCustomer[]>([])
@@ -60,8 +62,9 @@ export function ReturnForm() {
       const position = await requireCurrentPosition('A localização é necessária para registrar o retorno.')
       const outcome = await submitEvent(db, token, { type: 'retorno_registrado', label: 'Retorno', payload: { ...draft.payload, ...position } })
       if (!outcome.saved) return setError(outcome.notice)
+      await reload()
       Alert.alert('Retorno', outcome.notice)
-      router.back()
+      close()
     } catch (cause) {
       setError(errorText(cause, 'Não foi possível registrar o retorno.'))
     } finally {
@@ -69,10 +72,13 @@ export function ReturnForm() {
     }
   }
 
+  const selected = customers.find((customer) => customer.cliente_id === customerId)
+  if (!selected) return <CustomerPicker customers={customers} error={error} onSelect={setCustomerId} />
+
   return (
     <FormScreen>
       <Text style={styles.intro}>O retorno é salvo no aparelho e enviado quando houver conexão. A localização é obrigatória.</Text>
-      <CustomerPicker customers={customers} selectedId={customerId} onSelect={setCustomerId} />
+      <CustomerOption customer={selected} selected onPress={() => setCustomerId('')} />
       <Text style={styles.section}>Quantidades</Text>
       {BOX_TYPES.map(({ id, label }) => (
         <QuantityRow key={id} label={label} value={counts[id]} onChange={(value) => setCounts((current) => ({ ...current, [id]: value }))} />
@@ -81,7 +87,7 @@ export function ReturnForm() {
         placeholder="Informe o motivo quando não houver caixas" multiline style={styles.reason} />
       {expired && <Text style={styles.intro}>Atualize o turno antes de registrar um retorno.</Text>}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-      <PrimaryButton label="Registrar retorno" busyLabel="Registrando…" busy={busy} disabled={!customerId || expired} onPress={() => void save()} />
+      <PrimaryButton label="Registrar retorno" busyLabel="Registrando…" busy={busy} disabled={expired} onPress={() => void save()} />
     </FormScreen>
   )
 }

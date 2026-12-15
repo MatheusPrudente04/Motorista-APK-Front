@@ -30,13 +30,12 @@ pela estrutura; a prova é o teste no aparelho.
 
 ```
 src/
-  app/             _layout.tsx · index.tsx · login.tsx · retorno.tsx   (rotas finas)
+  app/             _layout.tsx · index · login · retorno · entrega · canhoto · retorno-loja · configuracoes   (rotas finas)
   features/auth/   sessão, abertura com a cena 3D e login
   features/return/ formulário de retorno
   features/shift/  ShiftProvider (dados, pull, envio) · TurnScreen · TurnList e cartões · sections(+test) · useGpsTracking
-    popups/        entrega · canhoto · retorno da loja · configurações · aviso de velocidade
+    forms/         entrega · canhoto · retorno da loja · configurações · aviso de velocidade
   shared/ui/       FormScreen · TextField · QuantityRow · PrimaryButton · LoadingScreen
-  components/      Overlay (sai na F4)
   db/ services/    banco local, API, filas de envio e GPS
 ```
 
@@ -47,8 +46,8 @@ src/
 | F1 Fundação | Dependências, `index.ts`, `_layout`, `shared/ui`, `SessionProvider` (nome persistido) | **Feita** — typecheck, expo-doctor 20/20, export Android |
 | F2 Login | Abertura com a cena 3D + login como tela de formulário | **Feita no código; falta o teste no aparelho** |
 | F3 Turno | `ShiftProvider`, `SectionList`, popups com estado próprio | **Feita no código; falta o teste no aparelho** |
-| F4 Formulários | Entrega, canhoto, retorno da loja e configurações como rotas com `FormScreen` | A fazer |
-| F5 Limpeza | Remover `Overlay`; separar `db/database.ts`; nenhum arquivo acima de 300 linhas | A fazer |
+| F4 Formulários | Entrega, canhoto, retorno da loja e configurações como rotas com `FormScreen`; clientes em `FlatList` | **Feita no código; falta o teste no aparelho** |
+| F5 Limpeza | `Overlay` removido; banco separado por pools; nenhum arquivo acima de 300 linhas | **Feita** |
 
 Critério de saída da F2, no aparelho:
 1. A abertura mostra a cena 3D (ou a capa leve, se o aparelho medir menos de 20 fps).

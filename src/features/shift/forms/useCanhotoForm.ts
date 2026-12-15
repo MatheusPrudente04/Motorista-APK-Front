@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Alert } from 'react-native'
-import type { SignatureRow } from '../../../db/database'
 import { discardFiles, persistPhoto } from '../attachments'
 import { optionalPosition } from '../location'
 import { useShiftActions, useShiftData } from '../ShiftProvider'
@@ -8,9 +7,11 @@ import { readInvoiceKey } from './invoiceKey'
 import { takePhoto } from './takePhoto'
 
 // Leitor da página: canhoto escolhido pelo código do cliente, ou nota e CNPJ lidos da chave da NF-e; sempre com foto.
-export function useCanhotoForm(opened: SignatureRow | undefined, onSaved: () => void) {
+export function useCanhotoForm(openedId: string | undefined, onSaved: () => void) {
   const { signatures, busy, notice, packageExpiry } = useShiftData()
   const { submit, setBusy } = useShiftActions()
+  // Aberto pelo cartão de um canhoto, o código e a escolha já vêm preenchidos.
+  const [opened] = useState(() => signatures.find((item) => item.bubble_id === openedId))
   const [code, setCode] = useState(opened?.codigo_cliente ?? '')
   const [signatureId, setSignatureId] = useState<string | null>(opened?.bubble_id ?? null)
   const [invoice, setInvoice] = useState<ReturnType<typeof readInvoiceKey>>(null)

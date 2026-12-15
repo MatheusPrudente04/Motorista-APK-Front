@@ -7,13 +7,17 @@ import { useShiftActions, useShiftData } from '../ShiftProvider'
 import { takePhoto } from './takePhoto'
 import { useAudioNote } from './useAudioNote'
 
-const initialCounts = (group: DeliveryGroup) =>
-  Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, String(group.expected[id])])) as Record<DeliveryBoxType, string>
+const initialCounts = (group: DeliveryGroup | undefined) =>
+  Object.fromEntries(DELIVERY_BOX_TYPES.map(({ id }) => [id, String(group?.expected[id] ?? 0)])) as Record<DeliveryBoxType, string>
 
-// Estado e gravação da confirmação de entrega; o popup só desenha.
-export function useDeliveryForm(opened: DeliveryGroup, onSaved: () => void) {
+// Estado e gravação da confirmação de entrega; a tela só desenha.
+export function useDeliveryForm(clienteId: string, onSaved: () => void) {
   const { accounts, busy, notice, packageExpiry } = useShiftData()
   const { submit, setBusy } = useShiftActions()
+  // O esperado acompanha um pull feito com a tela aberta.
+  const group = useMemo(() => groupDeliveries(accounts).find((item) => item.clienteId === clienteId), [accounts, clienteId])
+  // Depois de salvar, o cliente sai das pendências; o nome da abertura continua no cabeçalho.
+  const [opened] = useState(group)
   const [counts, setCounts] = useState(() => initialCounts(opened))
   const [notes, setNotes] = useState('')
   const [storeCode, setStoreCode] = useState('')
@@ -21,8 +25,6 @@ export function useDeliveryForm(opened: DeliveryGroup, onSaved: () => void) {
   const [error, setError] = useState('')
   const [failed, setFailed] = useState(false)
   const audio = useAudioNote(setError)
-  // O esperado acompanha um pull feito com o popup aberto.
-  const group = useMemo(() => groupDeliveries(accounts).find((item) => item.clienteId === opened.clienteId), [accounts, opened.clienteId])
 
   const capturePhoto = async () => {
     const uri = await takePhoto('Autorize o uso da câmera para fotografar a entrega.', 0.72)
@@ -65,7 +67,7 @@ export function useDeliveryForm(opened: DeliveryGroup, onSaved: () => void) {
   }
 
   return {
-    group, counts, notes, storeCode, photoUri, audio, busy,
+    group, customerName: opened?.cliente ?? 'Cliente', counts, notes, storeCode, photoUri, audio, busy,
     expired: !packageExpiry || new Date(packageExpiry) <= new Date(),
     message: failed ? notice : error,
     setCount: (id: DeliveryBoxType, value: string) => setCounts((current) => ({ ...current, [id]: value })),

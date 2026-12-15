@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AppState } from 'react-native'
-import { useFocusEffect } from 'expo-router'
 import { useSQLiteContext } from 'expo-sqlite'
 import * as Location from 'expo-location'
 import { addGpsPoint, getAccounts, getActivePackage, getCachedStatement, getDeliveriesWithoutBoxes, getPickups, getRouteEnd,
@@ -188,21 +187,28 @@ function useShiftState(token: string) {
     } finally { setBusy(false); await reload() }
   }, [db, reload, token])
 
-  // Ao voltar de um formulário (outra rota), o turno relê o que foi gravado no aparelho.
-  useFocusEffect(useCallback(() => {
-    reload().catch((cause: unknown) => setNotice(errorText(cause, 'Não foi possível atualizar o turno.')))
-  }, [reload]))
-
   useEffect(() => {
+    if (!token) {
+      // Saiu: o turno em memória não pode aparecer para o próximo motorista.
+      setTurn(EMPTY_TURN)
+      setStatement(null)
+      setNotice('')
+      setBusy(false)
+      setReady(false)
+      lastPullAt.current = 0
+      inFlight.current = null
+      return
+    }
     void reload().then(async () => {
       setReady(true)
       const active = await getActivePackage(db)
       if (!active || new Date(active.expires_at) <= new Date()) await pullNow()
     }).catch((cause: unknown) => setNotice(errorText(cause, 'Não foi possível abrir os dados do turno.')))
-  }, [db, pullNow, reload])
+  }, [db, pullNow, reload, token])
 
   // Registros feitos sem sinal saem ao abrir o turno, ao voltar para o app e a cada 5 minutos.
   useEffect(() => {
+    if (!token) return
     void flushQueues()
     const flushTimer = setInterval(() => void flushQueues(), GPS_INTERVAL_MS)
     const pullTimer = setInterval(() => void pullNow(true), BACKGROUND_PULL_MS)
@@ -212,11 +218,11 @@ function useShiftState(token: string) {
       else void flushQueues()
     })
     return () => { clearInterval(flushTimer); clearInterval(pullTimer); subscription.remove() }
-  }, [flushQueues, pullNow])
+  }, [flushQueues, pullNow, token])
 
   const data = useMemo(() => ({ ...turn, statement, busy, notice, ready }), [turn, statement, busy, notice, ready])
-  const actions = useMemo(() => ({ pullNow, syncNow, submit, refreshStatement, registerPoint, setBusy, setNotice }),
-    [pullNow, syncNow, submit, refreshStatement, registerPoint])
+  const actions = useMemo(() => ({ reload, pullNow, syncNow, submit, refreshStatement, registerPoint, setBusy, setNotice }),
+    [reload, pullNow, syncNow, submit, refreshStatement, registerPoint])
   return { data, actions }
 }
 

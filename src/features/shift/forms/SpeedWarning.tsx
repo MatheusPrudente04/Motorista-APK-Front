@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
-import { Overlay } from '../../../components/Overlay'
 import { useShiftData } from '../ShiftProvider'
 import { SpeedScene } from './SpeedScene'
 
@@ -21,7 +20,8 @@ export function SpeedWarning() {
   }, [visible])
 
   return (
-    <Overlay visible={visible} onRequestClose={close}>
+    // Sem campo de texto, o Modal nativo serve e já trata o botão voltar.
+    <Modal visible={visible} transparent statusBarTranslucent animationType="fade" onRequestClose={close}>
       <View style={styles.speedBackdrop}>
         <View style={styles.speedCard}>
           <View style={styles.speedHeader}>
@@ -35,7 +35,7 @@ export function SpeedWarning() {
           </Pressable>
         </View>
       </View>
-    </Overlay>
+    </Modal>
   )
 }
 
