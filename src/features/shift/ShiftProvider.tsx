@@ -9,6 +9,7 @@ import { DEMO_PULL, DEMO_TOKEN } from '../../services/demo'
 import { getDeviceId } from '../../services/device'
 import { GPS_INTERVAL_MS } from '../../services/gpsTracker'
 import { flushEventQueue, flushGpsQueue } from '../../services/sync'
+import { submitEvent, type EventInput } from './events'
 
 // Pull em segundo plano para o aparelho ter o turno e o extrato atualizados quando ficar sem sinal.
 const BACKGROUND_PULL_MS = 15 * 60 * 1000
@@ -136,6 +137,22 @@ function useShiftState(token: string) {
     } finally { setBusy(false) }
   }, [db, reload, token])
 
+  // Caminho único das ações do turno: grava na fila, tenta enviar e relê a tela.
+  const submit = useCallback(async (input: EventInput) => {
+    setBusy(true)
+    setNotice('Salvando no aparelho…')
+    try {
+      const outcome = await submitEvent(db, token, input)
+      setNotice(outcome.notice)
+      await reload()
+      return outcome.saved
+    } catch (cause) {
+      setNotice(errorText(cause, 'Não foi possível registrar a ação.'))
+      await reload()
+      return false
+    } finally { setBusy(false) }
+  }, [db, reload, token])
+
   // Ao voltar de um formulário (outra rota), o turno relê o que foi gravado no aparelho.
   useFocusEffect(useCallback(() => {
     reload().catch((cause: unknown) => setNotice(errorText(cause, 'Não foi possível atualizar o turno.')))
@@ -163,7 +180,7 @@ function useShiftState(token: string) {
   }, [flushQueues, pullNow])
 
   const data = useMemo(() => ({ ...turn, statement, busy, notice, ready }), [turn, statement, busy, notice, ready])
-  const actions = useMemo(() => ({ reload, pullNow, syncNow, setBusy, setNotice, setStatement }), [reload, pullNow, syncNow])
+  const actions = useMemo(() => ({ reload, pullNow, syncNow, submit, setBusy, setNotice, setStatement }), [reload, pullNow, syncNow, submit])
   return { data, actions }
 }
 

@@ -8,7 +8,6 @@ import {
 } from 'react-native'
 import { useRouter } from 'expo-router'
 import { useSQLiteContext } from 'expo-sqlite'
-import { Directory, File, Paths } from 'expo-file-system'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
 import { Ionicons } from '@expo/vector-icons'
@@ -21,20 +20,18 @@ import { ICONS } from './assets3d'
 import { Overlay } from './components/Overlay'
 import { COLORS, sharedStyles } from './theme'
 import { useShiftActions, useShiftData } from './features/shift/ShiftProvider'
+import { discardFiles, persistFile, persistPhoto } from './features/shift/attachments'
+import { optionalPosition } from './features/shift/location'
 import { api, DEMO_MODE, type Statement } from './services/api'
 import { DEMO_STATEMENT } from './services/demo'
 import { flushEventQueue, flushGpsQueue } from './services/sync'
 import { captureGpsNow, GPS_INTERVAL_MS, startGpsTracking, type GpsMode } from './services/gpsTracker'
-import { reasonMessage } from './services/messages'
-import { getActivePackage, getCachedStatement, getEventState, addGpsPoint, saveStatement,
-  enqueueEvent, hasPendingAction, applyLocalEvent,
-  type QueuedFile, type SignatureRow } from './db/database'
+import { getActivePackage, getCachedStatement, addGpsPoint, saveStatement, type SignatureRow } from './db/database'
 
 type Tab = 'turno' | 'extrato'
 type DeliveryBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'outros' | 'isopor' | 'agua_de_coco'
 type StoreReturnBoxType = 'bandeja' | 'caixotao' | 'maloqueira' | 'isopor' | 'agua_de_coco'
 type DeliveryGroup = { clienteId: string; cliente: string; rota: string | null; requiresStoreCode: boolean; expected: Record<DeliveryBoxType, number> }
-type QueuedAttachment = QueuedFile
 const STORE_RETURN_BOX_TYPES: { id: StoreReturnBoxType; label: string }[] = [
   { id: 'bandeja', label: 'Bandeja' },
   { id: 'caixotao', label: 'Caixotão' },
@@ -67,7 +64,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   const [tab, setTab] = useState<Tab>('turno')
   const { accounts, pickups, signatures, deliveriesWithoutBoxes, storeReturns, routeEndId, statement, packageExpiry,
     pending, pendingDeliveryIds, updatedAt, busy, notice, ready } = useShiftData()
-  const { reload, pullNow, syncNow, setBusy, setNotice, setStatement } = useShiftActions()
+  const { reload, pullNow, syncNow, submit, setBusy, setNotice, setStatement } = useShiftActions()
   const [storeReturnCustomerId, setStoreReturnCustomerId] = useState<string | null>(null)
   const [storeReturnCounts, setStoreReturnCounts] = useState<Record<StoreReturnBoxType, string>>({ bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '' })
   const [gpsMode, setGpsMode] = useState<GpsMode | null>(null)
@@ -162,47 +159,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     }))
   }, [accounts])
 
-  const submitEvent = async (
-    type: string,
-    payload: Record<string, unknown>,
-    confirmation: string,
-    options?: { eventId?: string; file?: QueuedAttachment | QueuedAttachment[] },
-  ): Promise<boolean> => {
-    const targetId = Object.values(payload).find((value): value is string => typeof value === 'string')
-    if (targetId && await hasPendingAction(db, type, targetId)) {
-      setNotice('Esta ação já está na fila de sincronização.')
-      return false
-    }
-    setBusy(true)
-    setNotice('Salvando no aparelho…')
-    const id = options?.eventId ?? Crypto.randomUUID()
-    try {
-      await enqueueEvent(db, { id, type, occurredAt: new Date().toISOString(), payload }, options?.file)
-      if (DEMO_MODE) {
-        await applyLocalEvent(db, type, payload)
-        setNotice(`${confirmation} salvo localmente · modo demonstração (não enviado).`)
-        await reload()
-        return true
-      }
-      await flushEventQueue(db, token)
-      const state = await getEventState(db, id)
-      if (state?.status === 'aceito' || state?.status === 'repetido') {
-        setNotice(`${confirmation} · confirmado pelo servidor`)
-      } else if (state?.status === 'recusado') {
-        setNotice(reasonMessage(state.motivo))
-      } else {
-        setNotice(`${confirmation} · salvo no aparelho, aguardando sincronização`)
-      }
-      if (state?.status === 'aceito' && state.motivo) setNotice(`${confirmation} · ${reasonMessage(state.motivo)}`)
-      await reload()
-      return true
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Não foi possível registrar a ação.')
-      await reload()
-      return false
-    } finally { setBusy(false) }
-  }
-
   const captureLocation = async () => {
     setBusy(true)
     try {
@@ -239,27 +195,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     if (!result.canceled && result.assets[0]?.uri) setDeliveryPhotoUri(result.assets[0].uri)
   }
 
-  const persistDeliveryPhoto = (sourceUri: string, fileId: string) => persistFile(sourceUri, fileId, 'foto', 'image/jpeg', 'jpg')
-
-  // Copia o arquivo para a pasta do app (sobrevive ao fechar) e guarda o hash para o envio conferir.
-  const persistFile = async (
-    sourceUri: string, fileId: string, type: QueuedFile['type'], contentType: string, extension: string,
-  ): Promise<QueuedAttachment> => {
-    const directory = new Directory(Paths.document, 'delivery-photos')
-    directory.create({ idempotent: true, intermediates: true })
-    const file = new File(directory, `${type}-${fileId}.${extension}`)
-    try {
-      await new File(sourceUri).copy(file)
-      if (file.size > 10 * 1024 * 1024) throw new Error('O arquivo passa do limite de 10 MB. Grave ou fotografe de novo.')
-      const digest = new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, await file.bytes()))
-      const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
-      return { id: fileId, type, contentType, localUri: file.uri, sha256 }
-    } catch (error) {
-      if (file.exists) file.delete()
-      throw error
-    }
-  }
-
   const saveDelivery = async () => {
     const group = deliveryGroups.find((item) => item.clienteId === deliveryCustomerId)
     if (!group) return setNotice('Não encontrei as entregas pendentes deste cliente. Atualize o turno.')
@@ -271,25 +206,27 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
       .map(({ id }) => [id, counted[id]]))
     if (Object.keys(differences).length && group.requiresStoreCode && !deliveryStoreCode.trim())
       return setNotice('Para alterar a contagem deste cliente, informe o código da loja.')
-    const eventId = Crypto.randomUUID()
-    const fileId = Crypto.randomUUID()
-
     setBusy(true)
     try {
       const permission = await Location.requestForegroundPermissionsAsync()
       if (permission.status !== 'granted') throw new Error('A localização é necessária para confirmar a entrega.')
       const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
-      const attachment = await persistDeliveryPhoto(deliveryPhotoUri, fileId)
+      const attachment = await persistPhoto(deliveryPhotoUri)
       const audio = deliveryAudioUri ? await persistFile(deliveryAudioUri, Crypto.randomUUID(), 'audio', 'audio/mp4', 'm4a') : null
-      setBusy(false)
-      const saved = await submitEvent('entrega_confirmada', {
-        cliente_id: group.clienteId,
-        conferido: differences,
-        observacoes: deliveryNotes.trim(),
-        codigo_loja: deliveryStoreCode.trim() || undefined,
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      }, 'Entrega', { eventId, file: audio ? [attachment, audio] : attachment })
+      const files = audio ? [attachment, audio] : [attachment]
+      const saved = await submit({
+        type: 'entrega_confirmada',
+        label: 'Entrega',
+        files,
+        payload: {
+          cliente_id: group.clienteId,
+          conferido: differences,
+          observacoes: deliveryNotes.trim(),
+          codigo_loja: deliveryStoreCode.trim() || undefined,
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+        },
+      })
       if (saved) {
         setDeliveryVisible(false)
         setDeliveryCustomerId(null)
@@ -299,7 +236,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
         setDeliveryNotes('')
         setDeliveryCounts(EMPTY_DELIVERY_COUNTS)
       } else {
-        for (const item of audio ? [attachment, audio] : [attachment]) if (new File(item.localUri).exists) new File(item.localUri).delete()
+        discardFiles(files)
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Não foi possível preparar a confirmação da entrega.')
@@ -328,21 +265,11 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
     }
   }
 
-  // Posição para eventos em que a página registra onde o motorista estava; sem GPS o evento segue sem ela.
-  const currentPosition = async () => {
-    try {
-      const permission = await Location.getForegroundPermissionsAsync()
-      if (permission.status !== 'granted') return {}
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
-      return { latitude: position.coords.latitude, longitude: position.coords.longitude }
-    } catch { return {} }
-  }
-
   // Seta da lista: cliente com canhoto do dia e sem saída de caixas. Sem foto, como na página.
   const confirmWithoutBoxes = async (clienteId: string, cliente: string | null) => {
-    const position = await currentPosition()
+    const position = await optionalPosition()
     if (!('latitude' in position)) return setNotice('Ative a localização para confirmar a entrega.')
-    await submitEvent('entrega_confirmada', { cliente_id: clienteId, conferido: {}, observacoes: '', ...position }, `Entrega ${cliente ?? ''}`.trim())
+    await submit({ type: 'entrega_confirmada', label: `Entrega ${cliente ?? ''}`.trim(), payload: { cliente_id: clienteId, conferido: {}, observacoes: '', ...position } })
   }
 
   const openStoreReturn = (clienteId: string, caixas: string | null) => {
@@ -356,7 +283,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   const saveStoreReturn = async () => {
     if (!storeReturnCustomerId) return
     const conferido = Object.fromEntries(STORE_RETURN_BOX_TYPES.map(({ id }) => [id, Number.parseInt(storeReturnCounts[id], 10) || 0]))
-    const saved = await submitEvent('retorno_loja_confirmado', { cliente_id: storeReturnCustomerId, conferido, ...await currentPosition() }, 'Retorno da loja')
+    const saved = await submit({ type: 'retorno_loja_confirmado', label: 'Retorno da loja', payload: { cliente_id: storeReturnCustomerId, conferido, ...await optionalPosition() } })
     if (saved) setStoreReturnCustomerId(null)
   }
 
@@ -372,23 +299,27 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   const saveCanhoto = async () => {
     if (!canhotoPhoto) return setNotice('Fotografe o canhoto assinado.')
     if (!canhotoSignatureId && !canhotoInvoice) return setNotice('Escolha o canhoto na lista ou leia o código da nota.')
-    const eventId = Crypto.randomUUID()
-    const attachment = await persistDeliveryPhoto(canhotoPhoto, Crypto.randomUUID())
-    const saved = await submitEvent('canhoto_fotografado', {
-      controle_assinatura_id: canhotoSignatureId ?? '',
-      nota: canhotoSignatureId ? '' : canhotoInvoice?.nota ?? '',
-      cnpj_emissor: canhotoSignatureId ? '' : canhotoInvoice?.cnpj ?? '',
-      ...await currentPosition(),
-    }, 'Canhoto', { eventId, file: attachment })
+    const attachment = await persistPhoto(canhotoPhoto)
+    const saved = await submit({
+      type: 'canhoto_fotografado',
+      label: 'Canhoto',
+      files: attachment,
+      payload: {
+        controle_assinatura_id: canhotoSignatureId ?? '',
+        nota: canhotoSignatureId ? '' : canhotoInvoice?.nota ?? '',
+        cnpj_emissor: canhotoSignatureId ? '' : canhotoInvoice?.cnpj ?? '',
+        ...await optionalPosition(),
+      },
+    })
     if (saved) resetCanhoto()
-    else if (new File(attachment.localUri).exists) new File(attachment.localUri).delete()
+    else discardFiles([attachment])
   }
 
   const openReturn = () => router.push('/retorno')
 
   const closeRoute = async () => {
     if (!routeEndId) return
-    await submitEvent('rota_encerrada', { fim_de_rota_id: routeEndId, encerrada_em: new Date().toISOString(), ...await currentPosition() }, 'Fim de rota')
+    await submit({ type: 'rota_encerrada', label: 'Fim de rota', payload: { fim_de_rota_id: routeEndId, encerrada_em: new Date().toISOString(), ...await optionalPosition() } })
   }
 
   const showStatement = async () => {
@@ -527,7 +458,7 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
             <Card key={pickup.bubble_id} style={styles.listCard}>
               <Text style={styles.cardTitle}>{pickup.fornecedor ?? 'Fornecedor'}</Text>
               <Text style={styles.cardMeta}>{pickup.objeto ?? 'Caixa'} · {pickup.endereco_texto ?? 'Endereço não informado'}</Text>
-              <ActionButton label="Marcar recolhido" icon="checkmark-outline" artwork={ICONS.cash} disabled={busy || packageIsExpired} onPress={() => void submitEvent('recolhimento_feito', { recolhimento_id: pickup.bubble_id, recolhido: true }, 'Recolhimento')} />
+              <ActionButton label="Marcar recolhido" icon="checkmark-outline" artwork={ICONS.cash} disabled={busy || packageIsExpired} onPress={() => void submit({ type: 'recolhimento_feito', label: 'Recolhimento', payload: { recolhimento_id: pickup.bubble_id, recolhido: true } })} />
             </Card>
           ))}
 
