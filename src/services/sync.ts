@@ -80,7 +80,16 @@ async function sendPendingEvents(db: SQLiteDatabase, token: string) {
   return { sent, rejected, pending: !!stuck, error: stuck }
 }
 
-export async function flushGpsQueue(db: SQLiteDatabase, token: string) {
+// Também em série: dois envios juntos do mesmo lote passam pela conferência do servidor e gravam em dobro.
+let gpsRun: Promise<unknown> = Promise.resolve()
+
+export function flushGpsQueue(db: SQLiteDatabase, token: string) {
+  const run = gpsRun.then(() => sendPendingPoints(db, token))
+  gpsRun = run.catch(() => undefined)
+  return run
+}
+
+async function sendPendingPoints(db: SQLiteDatabase, token: string) {
   let batches = 0
   while (true) {
     const batch = await nextGpsBatch(db, driverIdOf(token))

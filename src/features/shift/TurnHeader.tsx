@@ -2,9 +2,10 @@ import { useEffect, useRef } from 'react'
 import { Animated, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from 'react-native'
 import { useRouter } from 'expo-router'
 import { ICONS } from '../../assets3d'
-import { COLORS } from '../../theme'
+import { makeStyles } from '../../theme'
 
 function FloatingImage({ source }: { source: ImageSourcePropType }) {
+  const styles = useStyles()
   const float = useRef(new Animated.Value(0)).current
   const tilt = float.interpolate({ inputRange: [-4, 0], outputRange: ['-3deg', '3deg'] })
   useEffect(() => {
@@ -27,6 +28,7 @@ function QuickAction({ label, artwork, badge, disabled = false, onPress }: {
   disabled?: boolean
   onPress: () => void
 }) {
+  const styles = useStyles()
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
       style={({ pressed }) => [styles.quick, disabled && styles.quickDisabled, pressed && !disabled && styles.pressed]}>
@@ -37,16 +39,14 @@ function QuickAction({ label, artwork, badge, disabled = false, onPress }: {
   )
 }
 
-export function TurnHeader({ updatedAt, signatureCount, routeEndId, routeQueued, busy, onPull, onCanhotos, onCloseRoute }: {
-  updatedAt: string | null
+export function TurnHeader({ signatureCount, routeEndId, routeQueued, onCanhotos, onCloseRoute }: {
   signatureCount: number
   routeEndId: string | null
   routeQueued: boolean
-  busy: boolean
-  onPull: () => void
   onCanhotos: () => void
   onCloseRoute: () => void
 }) {
+  const styles = useStyles()
   const router = useRouter()
   return (
     <View>
@@ -59,9 +59,8 @@ export function TurnHeader({ updatedAt, signatureCount, routeEndId, routeQueued,
         <FloatingImage source={ICONS.hero} />
       </Pressable>
       <View style={styles.quickRow}>
-        <QuickAction label="Atualizar turno" artwork={ICONS.pin} disabled={busy} onPress={onPull}
-          badge={updatedAt ? `às ${new Date(updatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Baixar'} />
-        <QuickAction label="Canhotos" artwork={ICONS.checklist} onPress={onCanhotos}
+        <QuickAction label="Check-list" artwork={ICONS.checklist} onPress={() => router.navigate('/checklist')} badge="Vistoria" />
+        <QuickAction label="Canhotos" artwork={ICONS.canhoto} onPress={onCanhotos}
           badge={signatureCount ? `${signatureCount} pendente(s)` : 'Ler canhoto'} />
         <QuickAction label="Fim de rota" artwork={ICONS.truck} disabled={!routeEndId || routeQueued} onPress={onCloseRoute}
           badge={!routeEndId ? 'Concluído' : routeQueued ? 'A enviar' : undefined} />
@@ -70,7 +69,7 @@ export function TurnHeader({ updatedAt, signatureCount, routeEndId, routeQueued,
   )
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((c) => StyleSheet.create({
   hero: { minHeight: 137, paddingVertical: 17, paddingLeft: 18, paddingRight: 7, borderRadius: 26, backgroundColor: '#34c759', flexDirection: 'row', alignItems: 'center', overflow: 'hidden' },
   heroTexts: { flex: 1, zIndex: 1 },
   eyebrow: { color: '#1e5128', fontSize: 9, fontWeight: '800', letterSpacing: 1.1 },
@@ -79,11 +78,11 @@ const styles = StyleSheet.create({
   heroImage: { width: 104, height: 112, marginLeft: -5, borderRadius: 16 },
   pressed: { opacity: 0.8, transform: [{ scale: 0.99 }] },
   quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 11 },
-  quick: { width: '21.5%', minHeight: 100, alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 20, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, paddingHorizontal: 5, paddingVertical: 8 },
-  quickDisabled: { backgroundColor: '#f7f8f6', borderColor: '#e4e9e2' },
+  quick: { width: '21.5%', minHeight: 100, alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 20, borderWidth: 1, borderColor: c.line, backgroundColor: c.surface, paddingHorizontal: 5, paddingVertical: 8 },
+  quickDisabled: { backgroundColor: c.chip, borderColor: c.line },
   quickArtwork: { width: 45, height: 45 },
-  quickText: { color: COLORS.ink, textAlign: 'center', fontSize: 10, fontWeight: '700' },
-  muted: { color: COLORS.muted },
+  quickText: { color: c.ink, textAlign: 'center', fontSize: 10, fontWeight: '700' },
+  muted: { color: c.muted },
   tag: { color: '#9b650e', backgroundColor: '#fff2d6', paddingHorizontal: 6, paddingVertical: 2, overflow: 'hidden', borderRadius: 7, fontSize: 8, fontWeight: '700' },
-  readyTag: { color: COLORS.brandDark, backgroundColor: COLORS.chip },
-})
+  readyTag: { color: c.brandDark, backgroundColor: c.chip },
+}))

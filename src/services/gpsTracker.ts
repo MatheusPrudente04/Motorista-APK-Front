@@ -3,6 +3,7 @@ import * as TaskManager from 'expo-task-manager'
 import { addGpsPoint, getActivePackage, openKeyedDatabase } from '../db/database'
 import { DEMO_MODE } from './api'
 import { getSavedToken } from './device'
+import { readPosition } from './position'
 import { flushGpsQueue } from './sync'
 
 // Mesmo intervalo do GPS da página motorista.
@@ -44,20 +45,19 @@ export async function startGpsTracking(): Promise<GpsMode> {
   const background = await Location.requestBackgroundPermissionsAsync()
   if (background.status !== 'granted') return 'em_uso'
 
-  if (!(await Location.hasStartedLocationUpdatesAsync(GPS_TASK))) {
-    await Location.startLocationUpdatesAsync(GPS_TASK, {
-      accuracy: Location.Accuracy.Balanced,
-      timeInterval: GPS_INTERVAL_MS,
-      deferredUpdatesInterval: GPS_INTERVAL_MS,
-      distanceInterval: 0,
-      pausesUpdatesAutomatically: false,
-      foregroundService: {
-        notificationTitle: 'Comprove',
-        notificationBody: 'Registrando a rota a cada 5 minutos.',
-        notificationColor: '#2f8d41',
-      },
-    })
-  }
+  // Chamar de novo só atualiza as opções da tarefa que já existe.
+  await Location.startLocationUpdatesAsync(GPS_TASK, {
+    accuracy: Location.Accuracy.High,
+    timeInterval: GPS_INTERVAL_MS,
+    deferredUpdatesInterval: GPS_INTERVAL_MS,
+    distanceInterval: 0,
+    pausesUpdatesAutomatically: false,
+    foregroundService: {
+      notificationTitle: 'Comprove',
+      notificationBody: 'Registrando a rota a cada 5 minutos.',
+      notificationColor: '#2f8d41',
+    },
+  })
   return 'sempre'
 }
 
@@ -70,7 +70,6 @@ export async function captureGpsNow() {
   const db = await openKeyedDatabase()
   const active = await getActivePackage(db)
   if (!active || new Date(active.expires_at) <= new Date()) return false
-  const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
-  await savePoint(db, active.id, position)
+  await savePoint(db, active.id, await readPosition())
   return true
 }

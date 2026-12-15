@@ -3,14 +3,16 @@ import { useLocalSearchParams } from 'expo-router'
 import { ICONS } from '../../../assets3d'
 import { FormScreen } from '../../../shared/ui/FormScreen'
 import { TextField } from '../../../shared/ui/TextField'
-import { ActionButton, text } from '../ui'
+import { ActionButton, useText } from '../ui'
 import { useCloseScreen } from '../useCloseScreen'
 import { CanhotoScanner } from './CanhotoScanner'
 import { SignatureOptions } from './SignatureOptions'
-import { formStyles } from './styles'
+import { useFormStyles } from './styles'
 import { useCanhotoForm } from './useCanhotoForm'
 
 export function CanhotoForm() {
+  const text = useText()
+  const formStyles = useFormStyles()
   const { id } = useLocalSearchParams<{ id?: string }>()
   const form = useCanhotoForm(id, useCloseScreen())
   const { invoice, busy, expired } = form

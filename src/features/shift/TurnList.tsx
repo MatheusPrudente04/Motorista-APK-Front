@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo } from 'react'
-import { SectionList, StyleSheet, type ImageSourcePropType } from 'react-native'
+import { RefreshControl, SectionList, StyleSheet, type ImageSourcePropType } from 'react-native'
 import { router } from 'expo-router'
 import { ICONS } from '../../assets3d'
 import type { SignatureRow } from '../../db/database'
@@ -11,6 +11,7 @@ import { TurnCard, type TurnHandlers } from './TurnCard'
 import { TurnFooter } from './TurnFooter'
 import { TurnHeader } from './TurnHeader'
 import { EmptyCard, SectionHeading, type IconName } from './ui'
+import { makeStyles } from '../../theme'
 
 const HEADINGS: Record<SectionKey, { icon: IconName; artwork: ImageSourcePropType }> = {
   deliveries: { icon: 'cube-outline', artwork: ICONS.boxes },
@@ -29,8 +30,9 @@ const openSignature = (signature: SignatureRow) => router.navigate({ pathname: '
 const openCanhotos = () => router.navigate('/canhoto')
 
 export const TurnList = memo(function TurnList({ gpsMode }: { gpsMode: GpsMode | null }) {
+  const styles = useStyles()
   const { accounts, deliveriesWithoutBoxes, pickups, storeReturns, signatures, pendingActions, routeEndId,
-    packageExpiry, updatedAt, busy } = useShiftData()
+    packageExpiry, busy } = useShiftData()
   const { submit, pullNow, setNotice } = useShiftActions()
 
   const sections = useMemo(
@@ -71,11 +73,13 @@ export const TurnList = memo(function TurnList({ gpsMode }: { gpsMode: GpsMode |
       renderSectionHeader={({ section }) => <SectionHeading title={section.title} {...HEADINGS[section.key]} />}
       renderSectionFooter={({ section }) => (section.data.length ? null : <EmptyCard text={section.empty} />)}
       ListHeaderComponent={
-        <TurnHeader updatedAt={updatedAt} signatureCount={signatures.length} routeEndId={routeEndId} busy={busy}
+        <TurnHeader signatureCount={signatures.length} routeEndId={routeEndId}
           routeQueued={!!routeEndId && queued.has(pendingKey('rota_encerrada', routeEndId))}
-          onPull={() => void pullNow()} onCanhotos={openCanhotos} onCloseRoute={() => void closeRoute()} />
+          onCanhotos={openCanhotos} onCloseRoute={() => void closeRoute()} />
       }
       ListFooterComponent={<TurnFooter gpsMode={gpsMode} disabled={disabled} />}
+      // Puxar a tela para baixo atualiza o turno, no lugar do antigo atalho.
+      refreshControl={<RefreshControl refreshing={busy} onRefresh={() => void pullNow()} />}
       stickySectionHeadersEnabled={false}
       keyboardShouldPersistTaps="handled"
       // Cartões têm cerca de 150 px: 6 cobrem a primeira tela.
@@ -87,6 +91,6 @@ export const TurnList = memo(function TurnList({ gpsMode }: { gpsMode: GpsMode |
   )
 })
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((c) => StyleSheet.create({
   content: { paddingHorizontal: 16, paddingTop: 7, paddingBottom: 45 },
-})
+}))

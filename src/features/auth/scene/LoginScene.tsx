@@ -1,3 +1,4 @@
+// Login do motorista: cena 3D do planeta e caminhão ou capa leve se o aparelho não aguentar a cena .
 import { useEffect, useRef, useState, type ComponentRef } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'

@@ -5,11 +5,12 @@ import { DEMO_MODE } from '../../services/api'
 import { FormScreen } from '../../shared/ui/FormScreen'
 import { PrimaryButton } from '../../shared/ui/PrimaryButton'
 import { TextField, type TextFieldInstance } from '../../shared/ui/TextField'
-import { COLORS } from '../../theme'
 import { formatDocument, isValidDocumentLength, onlyDigits } from './formatDocument'
 import { useSession } from './SessionProvider'
+import { makeStyles } from '../../theme'
 
 export function LoginForm() {
+  const styles = useStyles()
   const { signIn } = useSession()
   const passwordInput = useRef<TextFieldInstance>(null)
   const [document, setDocument] = useState('')
@@ -68,7 +69,7 @@ export function LoginForm() {
   )
 }
 
-const styles = StyleSheet.create({
-  error: { color: '#b42318', fontSize: 13 },
-  note: { color: COLORS.muted, fontSize: 11, lineHeight: 16, textAlign: 'center' },
-})
+const useStyles = makeStyles((c) => StyleSheet.create({
+  error: { color: c.error, fontSize: 13 },
+  note: { color: c.muted, fontSize: 11, lineHeight: 16, textAlign: 'center' },
+}))

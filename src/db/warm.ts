@@ -140,3 +140,31 @@ export async function getDueLicenseNotice(db: SQLiteDatabase) {
   )
   return row
 }
+
+export type OpenCheckout = {
+  bubble_id: string
+  data_de_saida: string | null
+  placa: string | null
+  motorista: string | null
+  ajudante: string | null
+}
+
+// Check-out liberado e não verificado: o mesmo que o atalho "Check-list" da página abre.
+export async function getOpenCheckout(db: SQLiteDatabase) {
+  return db.getFirstAsync<OpenCheckout>(
+    `SELECT c.bubble_id, c.data_de_saida, v.placa, m.nome AS motorista, a.nome AS ajudante
+     FROM check_out c
+     LEFT JOIN veiculo v ON v.bubble_id = c.veiculo_id
+     LEFT JOIN parceiro m ON m.bubble_id = c.motorista_id
+     LEFT JOIN parceiro a ON a.bubble_id = c.ajudante_id
+     WHERE COALESCE(c.liberado, 0) = 1 AND COALESCE(c.verificado, 0) = 0
+     ORDER BY c.data_de_saida DESC LIMIT 1`,
+  )
+}
+
+// Vistorias já registradas neste aparelho, para mostrar o que falta de cada check-out.
+export async function getInspectionEvents(db: SQLiteDatabase) {
+  return db.getAllAsync<{ payload: string; status: string }>(
+    "SELECT payload, status FROM evento_pendente WHERE tipo = 'vistoria_registrada' ORDER BY criado_em",
+  )
+}
