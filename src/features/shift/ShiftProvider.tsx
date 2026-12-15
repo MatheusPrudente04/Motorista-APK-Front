@@ -10,6 +10,7 @@ import { getDeviceId } from '../../services/device'
 import { GPS_INTERVAL_MS } from '../../services/gpsTracker'
 import { readPosition } from '../../services/position'
 import { flushEventQueue, flushGpsQueue } from '../../services/sync'
+import { notify } from '../../shared/notify'
 import { submitEvent, type EventInput } from './events'
 import type { PendingAction } from './sections'
 
@@ -179,6 +180,7 @@ function useShiftState(token: string) {
       await addGpsPoint(db, active.id, {
         latitude: coords.latitude, longitude: coords.longitude, speed: coords.speed, recordedAt: new Date(timestamp).toISOString(),
       })
+      notify('Localização registrada')
       if (DEMO_MODE) return setNotice('Localização salva no aparelho · modo demonstração (não enviada).')
       setNotice('Localização salva no aparelho. Tentando enviar…')
       const result = await flushGpsQueue(db, token)

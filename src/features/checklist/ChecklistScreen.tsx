@@ -30,7 +30,7 @@ export function ChecklistScreen() {
   if (!checkout) {
     return (
       <FormScreen>
-        <Text style={styles.title}>Nenhum check-out liberado</Text>
+        <Text style={styles.title}>Sem checklist a serem conferidos</Text>
         <Text style={styles.meta}>A vistoria aparece quando a logística libera o check-out do veículo. Atualize o turno arrastando a tela inicial para baixo.</Text>
       </FormScreen>
     )
