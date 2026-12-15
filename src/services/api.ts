@@ -37,6 +37,10 @@ export class ApiError extends Error {
   }
 }
 
+let onUnauthorized: (() => void) | undefined
+// A sessão registra aqui o que fazer quando a API recusa o token.
+export const setUnauthorizedHandler = (handler: (() => void) | undefined) => { onUnauthorized = handler }
+
 async function request<T>(path: string, options: RequestInit = {}, token?: string): Promise<T> {
   if (!baseUrl) throw new ApiError('Configure EXPO_PUBLIC_API_URL para conectar à API.')
   let response: Response
@@ -55,6 +59,7 @@ async function request<T>(path: string, options: RequestInit = {}, token?: strin
 
   const body = await response.json().catch(() => null)
   if (!response.ok) {
+    if (response.status === 401 && token) onUnauthorized?.()
     throw new ApiError(body?.mensagem ?? `Falha na API (${response.status}).`, response.status, body?.codigo)
   }
   return body as T

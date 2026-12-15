@@ -7,3 +7,13 @@ export async function requireCurrentPosition(deniedMessage: string) {
   const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
   return { latitude: position.coords.latitude, longitude: position.coords.longitude }
 }
+
+// Posição opcional: sem permissão ou sem sinal de GPS, o evento segue sem ela. Não pede permissão.
+export async function optionalPosition() {
+  try {
+    const permission = await Location.getForegroundPermissionsAsync()
+    if (permission.status !== 'granted') return {}
+    const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High })
+    return { latitude: position.coords.latitude, longitude: position.coords.longitude }
+  } catch { return {} }
+}

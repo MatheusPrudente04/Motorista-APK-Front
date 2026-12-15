@@ -15,12 +15,13 @@ export type GpsMode = 'sempre' | 'em_uso' | 'negado'
 TaskManager.defineTask<{ locations: Location.LocationObject[] }>(GPS_TASK, async ({ data, error }) => {
   if (error || !data?.locations?.length) return
   try {
+    const token = await getSavedToken()
+    if (!token) return
     const db = await openKeyedDatabase()
     const active = await getActivePackage(db)
     if (!active || new Date(active.expires_at) <= new Date()) return
     for (const location of data.locations) await savePoint(db, active.id, location)
-    const token = await getSavedToken()
-    if (token && !DEMO_MODE) await flushGpsQueue(db, token)
+    if (!DEMO_MODE) await flushGpsQueue(db, token)
   } catch {
     // Sem sinal ou banco ocupado: os pontos ficam na fila e saem na próxima sincronização.
   }

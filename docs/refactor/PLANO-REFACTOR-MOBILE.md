@@ -28,26 +28,15 @@ pela estrutura; a prova é o teste no aparelho.
 
 ## 3. Estrutura
 
-```mermaid
-flowchart TD
-  entry[index.ts: GPS em segundo plano + expo-router/entry] --> root[app/_layout.tsx\nGestos · SafeArea · Teclado · SQLite · Sessão]
-  root --> index[app/index.tsx]
-  index -->|sem sessão| welcome[features/auth/WelcomeScreen\ncena 3D pausável]
-  index -->|com sessão| home[HomeScreen.tsx\nformato antigo, a dividir]
-  welcome -->|router.push| login[app/login.tsx → features/auth/LoginForm]
-  login -->|signIn| session[features/auth/SessionProvider]
-  session -->|guarda derruba /login| index
-```
-
 ```
 src/
-  app/            _layout.tsx · index.tsx · login.tsx          (rotas finas)
-  features/auth/  SessionProvider · WelcomeScreen · LoginForm · LoginHero · formatDocument(+test)
-                  scene/LoginScene.tsx · scene/sceneProbe.ts
-  shared/ui/      FormScreen · TextField · PrimaryButton · LoadingScreen
-  HomeScreen.tsx  turno no formato antigo (1.480 linhas) — alvo das Fases 3 e 4
-  components/Overlay.tsx   popups do turno — sai na Fase 4
-  db/ services/   sem mudança de contrato nem de schema
+  app/             _layout.tsx · index · login · retorno · entrega · canhoto · retorno-loja · configuracoes   (rotas finas)
+  features/auth/   sessão, abertura com a cena 3D e login
+  features/return/ formulário de retorno
+  features/shift/  ShiftProvider (dados, pull, envio) · TurnScreen · TurnList e cartões · sections(+test) · useGpsTracking
+    forms/         entrega · canhoto · retorno da loja · configurações · aviso de velocidade
+  shared/ui/       FormScreen · TextField · QuantityRow · PrimaryButton · LoadingScreen
+  db/ services/    banco local, API, filas de envio e GPS
 ```
 
 ## 4. Fases
@@ -56,9 +45,9 @@ src/
 |---|---|---|
 | F1 Fundação | Dependências, `index.ts`, `_layout`, `shared/ui`, `SessionProvider` (nome persistido) | **Feita** — typecheck, expo-doctor 20/20, export Android |
 | F2 Login | Abertura com a cena 3D + login como tela de formulário | **Feita no código; falta o teste no aparelho** |
-| F3 Turno | `ShiftProvider` + turno em componentes, sem estado de formulário | A fazer |
-| F4 Formulários | Retorno, entrega, retorno da loja, canhoto e configurações como rotas com `FormScreen` | A fazer |
-| F5 Limpeza | Remover `HomeScreen.tsx` antigo e `Overlay`; nenhum arquivo acima de 300 linhas | A fazer |
+| F3 Turno | `ShiftProvider`, `SectionList`, popups com estado próprio | **Feita no código; falta o teste no aparelho** |
+| F4 Formulários | Entrega, canhoto, retorno da loja e configurações como rotas com `FormScreen`; clientes em `FlatList` | **Feita no código; falta o teste no aparelho** |
+| F5 Limpeza | `Overlay` removido; banco separado por pools; nenhum arquivo acima de 300 linhas | **Feita** |
 
 Critério de saída da F2, no aparelho:
 1. A abertura mostra a cena 3D (ou a capa leve, se o aparelho medir menos de 20 fps).
@@ -70,11 +59,8 @@ Se o item 2 falhar, parar e coletar `adb logcat` antes de seguir para a F3.
 
 ## 5. Molde das Fases 3 e 4
 
-- `features/shift/events.ts`: `submitEvent(db, token, input)` sem `setState`, devolvendo `{ saved, notice }`
-  (hoje está dentro do `HomeScreen`, linhas do `submitEvent`).
 - Cada formulário: função pura que valida e monta o payload (com teste em `node --test`) + tela com `FormScreen`
   e `TextField`, estado local, `router.back()` ao salvar.
-- `ShiftProvider` expõe `{ data, reload, pullNow, syncNow, submit, busy, notice }`; só ele guarda o estado do turno.
 
 ## 6. Comandos
 

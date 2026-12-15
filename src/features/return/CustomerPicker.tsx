@@ -1,19 +1,20 @@
-import { useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { useMemo, useState } from 'react'
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
+import { SafeAreaView } from 'react-native-safe-area-context'
 import type { getReturnCustomers } from '../../db/database'
 import { TextField } from '../../shared/ui/TextField'
 import { COLORS } from '../../theme'
 
 export type ReturnCustomer = Awaited<ReturnType<typeof getReturnCustomers>>[number]
-const MAX_OPTIONS = 80
 
 function matches(customer: ReturnCustomer, search: string) {
   const query = search.trim().toLocaleLowerCase('pt-BR')
   return !query || `${customer.nome ?? ''} ${customer.codigo ?? ''}`.toLocaleLowerCase('pt-BR').includes(query)
 }
 
-function Option({ customer, selected, onPress }: { customer: ReturnCustomer; selected: boolean; onPress: () => void }) {
+export function CustomerOption({ customer, selected, onPress }: { customer: ReturnCustomer; selected?: boolean; onPress: () => void }) {
   return (
     <Pressable accessibilityRole="button" onPress={onPress} style={[styles.option, selected && styles.selected]}>
       <Ionicons name={selected ? 'checkmark-circle' : 'business-outline'} size={18} color={COLORS.brandDark} />
@@ -26,36 +27,42 @@ function Option({ customer, selected, onPress }: { customer: ReturnCustomer; sel
   )
 }
 
-// A busca é estado do próprio seletor: digitar aqui não re-renderiza o resto do formulário.
-export function CustomerPicker({ customers, selectedId, onSelect }: {
+// Primeiro passo do retorno: ocupa a tela, em lista virtual, para carteiras grandes de clientes.
+export function CustomerPicker({ customers, error, onSelect }: {
   customers: ReturnCustomer[]
-  selectedId: string
+  error: string
   onSelect: (customerId: string) => void
 }) {
   const [search, setSearch] = useState('')
-  const selected = customers.find((customer) => customer.cliente_id === selectedId)
-  if (selected) return <Option customer={selected} selected onPress={() => onSelect('')} />
-  if (!customers.length) return <Text style={styles.meta}>Nenhum cliente de retorno no pacote. Atualize o turno quando estiver conectado.</Text>
-
-  const options = customers.filter((customer) => matches(customer, search)).slice(0, MAX_OPTIONS)
+  const options = useMemo(() => customers.filter((customer) => matches(customer, search)), [customers, search])
   return (
-    <View style={styles.list}>
-      <TextField label="Cliente" value={search} onChangeText={setSearch} placeholder="Buscar por nome ou código" />
-      {options.map((customer) => (
-        <Option key={customer.cliente_id} customer={customer} selected={false} onPress={() => onSelect(customer.cliente_id)} />
-      ))}
-      {!options.length && <Text style={styles.meta}>Nenhum cliente corresponde à busca.</Text>}
-      {options.length === MAX_OPTIONS && <Text style={styles.meta}>Refine a busca para ver outros clientes.</Text>}
-    </View>
+    <SafeAreaView edges={['bottom']} style={styles.safe}>
+      <FlatList
+        data={options}
+        keyExtractor={(customer) => customer.cliente_id}
+        renderItem={({ item }) => <CustomerOption customer={item} onPress={() => onSelect(item.cliente_id)} />}
+        renderScrollComponent={(props) => <KeyboardAwareScrollView {...props} />}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.content}
+        ListHeaderComponent={<TextField label="Cliente" value={search} onChangeText={setSearch} placeholder="Buscar por nome ou código" />}
+        ListEmptyComponent={
+          <Text style={error ? styles.error : styles.meta}>
+            {error || (customers.length ? 'Nenhum cliente corresponde à busca.' : 'Nenhum cliente de retorno no pacote. Atualize o turno quando estiver conectado.')}
+          </Text>
+        }
+      />
+    </SafeAreaView>
   )
 }
 
 const styles = StyleSheet.create({
-  list: { gap: 8 },
+  safe: { flex: 1, backgroundColor: COLORS.mint },
+  content: { padding: 20, gap: 8 },
   option: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white },
   selected: { borderColor: COLORS.brandDark, backgroundColor: COLORS.chip },
   texts: { flex: 1 },
   name: { color: COLORS.ink, fontSize: 15, fontWeight: '700' },
   meta: { color: COLORS.muted, fontSize: 12 },
+  error: { color: '#b42318', fontSize: 13 },
   change: { color: COLORS.brandDark, fontSize: 12, fontWeight: '700' },
 })

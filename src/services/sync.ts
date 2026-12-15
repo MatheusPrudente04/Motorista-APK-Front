@@ -1,7 +1,8 @@
 import type { SQLiteDatabase } from 'expo-sqlite'
 import { File } from 'expo-file-system'
-import { api } from './api'
-import { getPendingFilesForEvent, markEventAttempt, markPendingFileUploaded, markGpsBatchSent, nextGpsBatch,
+import { api, ApiError } from './api'
+import { blocksQueue } from './queuePolicy'
+import { driverIdOf, getPendingFilesForEvent, markEventAttempt, markPendingFileUploaded, markGpsBatchSent, nextGpsBatch,
   applyLocalEvent, pendingEvents, removePendingFilesForEvent, setEventState } from '../db/database'
 
 // Campo do evento que recebe a URL de cada tipo de arquivo enviado antes dele.
@@ -19,16 +20,27 @@ async function discardEventFile(db: SQLiteDatabase, eventId: string) {
   }
 }
 
-export async function flushEventQueue(db: SQLiteDatabase, token: string) {
+// Várias origens disparam o envio; em série, o mesmo registro não sai duas vezes ao mesmo tempo.
+let eventRun: Promise<unknown> = Promise.resolve()
+
+export function flushEventQueue(db: SQLiteDatabase, token: string) {
+  const run = eventRun.then(() => sendPendingEvents(db, token))
+  eventRun = run.catch(() => undefined)
+  return run
+}
+
+async function sendPendingEvents(db: SQLiteDatabase, token: string) {
   let sent = 0
   let rejected = 0
-  for (const row of await pendingEvents(db)) {
+  let stuck: string | undefined
+  for (const row of await pendingEvents(db, driverIdOf(token))) {
     await markEventAttempt(db, row.id)
     try {
       const payload = JSON.parse(row.payload) as Record<string, unknown>
       for (const file of await getPendingFilesForEvent(db, row.id)) {
         let remoteUrl = file.url_remota
         if (!remoteUrl) {
+        if (!new File(file.caminho_local).exists) throw new ApiError('O anexo de um registro não está mais no aparelho.', 410)
           const extension = EXTENSION[file.content_type] ?? 'jpg'
           const upload = await api.uploadFile(token, file.id, file.caminho_local, `${file.tipo}-${file.id}.${extension}`, file.content_type)
           await markPendingFileUploaded(db, file.id, upload.arquivo_id, upload.url)
@@ -59,17 +71,19 @@ export async function flushEventQueue(db: SQLiteDatabase, token: string) {
         return { sent, rejected, pending: true }
       }
     } catch (error) {
-      await setEventState(db, row.id, 'pendente')
-      return { sent, rejected, pending: true, error: error instanceof Error ? error.message : 'Falha ao sincronizar.' }
+      const message = error instanceof Error ? error.message : 'Falha ao sincronizar.'
+      await setEventState(db, row.id, 'pendente', message)
+      if (!(error instanceof ApiError) || blocksQueue(error.status)) return { sent, rejected, pending: true, error: message }
+      stuck = message
     }
   }
-  return { sent, rejected, pending: false }
+  return { sent, rejected, pending: !!stuck, error: stuck }
 }
 
 export async function flushGpsQueue(db: SQLiteDatabase, token: string) {
   let batches = 0
   while (true) {
-    const batch = await nextGpsBatch(db)
+    const batch = await nextGpsBatch(db, driverIdOf(token))
     if (!batch) return { batches, pending: false }
     try {
       await api.gps(token, { lote_id: batch.id, pacote: batch.pacote, pontos: batch.pontos })

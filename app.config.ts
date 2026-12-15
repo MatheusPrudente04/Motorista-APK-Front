@@ -33,7 +33,13 @@ const config: ExpoConfig = {
     }],
     ['expo-audio', { microphonePermission: 'O microfone grava o áudio da entrega.' }],
     'expo-task-manager',
-    ['expo-build-properties', { android: { usesCleartextTraffic } }],
+    // android/ é gerada pelo prebuild: o que vale para o APK precisa estar aqui. x86 é só de emulador e fica fora.
+    ['expo-build-properties', { android: {
+      usesCleartextTraffic,
+      buildArchs: ['armeabi-v7a', 'arm64-v8a'],
+      enableMinifyInReleaseBuilds: true,
+      enableShrinkResourcesInReleaseBuilds: true,
+    } }],
   ],
   owner: 'hugo8478',
   extra: { apiUrl, eas: { projectId: '98513070-3919-4884-af1b-0584bafd3282' } },
