@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ActivityIndicator, Alert, Animated, AppState, Easing, Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet,
+  ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet,
   Text, TextInput, View,
 } from 'react-native'
-import { useSQLiteContext } from 'expo-sqlite'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
 import { Ionicons } from '@expo/vector-icons'
@@ -20,8 +19,7 @@ import { discardFiles, persistFile, persistPhoto } from './features/shift/attach
 import { optionalPosition } from './features/shift/location'
 import { DELIVERY_BOX_TYPES, groupDeliveries, parseBoxes, type DeliveryBoxType, type DeliveryGroup } from './features/shift/sections'
 import { DEMO_MODE } from './services/api'
-import { flushGpsQueue } from './services/sync'
-import { captureGpsNow, GPS_INTERVAL_MS, startGpsTracking, type GpsMode } from './services/gpsTracker'
+import { useGpsTracking } from './features/shift/useGpsTracking'
 import type { SignatureRow } from './db/database'
 import { TurnList } from './features/shift/TurnList'
 import { ActionButton } from './features/shift/ui'
@@ -46,12 +44,11 @@ function readInvoiceKey(data: string) {
 
 // Tela do turno ainda no formato antigo; as próximas fases a dividem em features e rotas.
 export function HomeScreen({ token, driverName, onLogout }: { token: string; driverName: string; onLogout: () => Promise<void> }) {
-  const db = useSQLiteContext()
   const { accounts, signatures, storeReturns, packageExpiry, busy, ready } = useShiftData()
   const { submit, setBusy, setNotice } = useShiftActions()
   const [storeReturnCustomerId, setStoreReturnCustomerId] = useState<string | null>(null)
   const [storeReturnCounts, setStoreReturnCounts] = useState<Record<StoreReturnBoxType, string>>({ bandeja: '', caixotao: '', maloqueira: '', isopor: '', agua_de_coco: '' })
-  const [gpsMode, setGpsMode] = useState<GpsMode | null>(null)
+  const gpsMode = useGpsTracking(token)
   const [canhotoCode, setCanhotoCode] = useState('')
   const [canhotoSignatureId, setCanhotoSignatureId] = useState<string | null>(null)
   const [canhotoInvoice, setCanhotoInvoice] = useState<{ nota: string; cnpj: string } | null>(null)
@@ -76,24 +73,6 @@ export function HomeScreen({ token, driverName, onLogout }: { token: string; dri
   useEffect(() => {
     if (logoutRequested && !settingsVisible) void onLogout()
   }, [logoutRequested, settingsVisible, onLogout])
-
-  // GPS como na página: a cada 5 min. Com "Sempre" o Android coleta com o app fechado; senão, enquanto está aberto.
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined
-    void startGpsTracking().then((mode) => {
-      setGpsMode(mode)
-      if (mode !== 'em_uso') return
-      const tick = async () => {
-        if (AppState.currentState !== 'active') return
-        try {
-          if (await captureGpsNow() && !DEMO_MODE) await flushGpsQueue(db, token)
-        } catch { /* sem GPS ou sem sinal: tenta no próximo ciclo */ }
-      }
-      void tick()
-      timer = setInterval(() => void tick(), GPS_INTERVAL_MS)
-    }).catch(() => setGpsMode('negado'))
-    return () => { if (timer) clearInterval(timer) }
-  }, [db, token])
 
   useEffect(() => {
     if (!speedVisible) return
